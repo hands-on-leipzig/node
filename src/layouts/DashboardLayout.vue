@@ -35,6 +35,7 @@ import logoFll from '@/assets/FIRSTLego_IconVert_RGB.png'
 import logoHot from '@/assets/hot.png'
 import AppShell from '@hands-on/glass/app-shell'
 import SidebarFooter from '@hands-on/glass/sidebar-footer'
+import SidebarNavItem from '@hands-on/glass/sidebar-nav-item'
 import JoinAppSwitch from '@/components/JoinAppSwitch.vue'
 
 const route = useRoute()
@@ -45,8 +46,27 @@ const impersonatingCoach = computed(() => isCoachImpersonationActive())
 const showAdminFeatures = computed(() => hasAdminRole() && !impersonatingCoach.value)
 const impersonatedDisplayName = ref('')
 const isCoachApp = computed(() => isAuthenticated() && hasCoachRole())
+const VENUE_ROUTES = ['venues', 'venues-quali', 'venues-final', 'venues-event']
+
 /** Logged-out (or non-coach) on public venues: minimal sidebar + login */
-const isGuestShell = computed(() => (route.name === 'venues' || route.name === 'venues-event') && !isCoachApp.value)
+const isGuestShell = computed(() => VENUE_ROUTES.includes(route.name) && !isCoachApp.value)
+
+const venueSection = computed(() => {
+  if (route.name === 'venues-quali') return 'quali'
+  if (route.name === 'venues-final') return 'final'
+  if (route.name === 'venues-event') {
+    const raw = route.query.from ?? route.query.ansicht
+    const value = Array.isArray(raw) ? raw[0] : raw
+    if (value === 'quali' || value === 'final') return value
+  }
+  return route.name === 'venues' || route.name === 'venues-event' ? 'regio' : ''
+})
+
+const venueNavChildren = computed(() => [
+  { id: 'regio', path: '/', label: t('venues.tabRegio'), icon: 'bi-pin-map', active: venueSection.value === 'regio' },
+  { id: 'quali', path: '/qualifikation', label: t('venues.tabQuali'), icon: 'bi-funnel', active: venueSection.value === 'quali' },
+  { id: 'final', path: '/finale', label: t('venues.tabFinal'), icon: 'bi-trophy', active: venueSection.value === 'final' },
+])
 const sidebarOpen = ref(false)
 /** Ignore backdrop closes briefly after open (mobile ghost-click closes the drawer instantly). */
 let sidebarBackdropArmedAt = 0
@@ -58,13 +78,15 @@ const futureGroupTeamIds = ref(new Map())
 const sidebarLoading = ref(false)
 const sidebarGroupsError = ref('')
 
+const venuesNav = { path: '/', nameKey: 'nav.venues', exact: true, icon: 'bi-geo-alt', children: true }
+
 const navItems = computed(() => {
   if (isGuestShell.value) {
-    return [{ path: '/', nameKey: 'nav.venues', exact: true, icon: 'bi-geo-alt' }]
+    return [venuesNav]
   }
   const items = [
     { path: '/dashboard', nameKey: 'nav.dashboard', exact: true, icon: 'bi-grid-1x2-fill' },
-    { path: '/', nameKey: 'nav.venues', exact: true, icon: 'bi-geo-alt' },
+    venuesNav,
   ]
   if (showAdminFeatures.value) {
     items.push({
@@ -284,11 +306,19 @@ function isGroupActive(id) {
 }
 
 function isActive(item) {
-  if (item.path === '/') {
-    return route.name === 'venues' || route.name === 'venues-event'
-  }
+  if (item.children) return false
   if (item.exact) return route.path === item.path
   return route.path.startsWith(item.path)
+}
+
+function goVenueChild(child) {
+  closeSidebar()
+  if (child?.path) router.push(child.path)
+}
+
+function goVenuesHome() {
+  closeSidebar()
+  router.push('/')
 }
 
 /** Bottom-tab "More" looks selected when the drawer is open or we're on a nested page. */
@@ -413,7 +443,7 @@ watch(
   () => route.name,
   (name, prevName) => {
     if (name === prevName) return
-    if (name === 'dashboard' || name === 'venues') pushRootBackTrap()
+    if (name === 'dashboard' || name === 'venues' || name === 'venues-quali' || name === 'venues-final') pushRootBackTrap()
   },
 )
 watch(
@@ -578,7 +608,7 @@ const { canInstall, promptInstall } = usePwaInstall()
       <RouterLink
         to="/"
         class="glass-app__mobile-tab"
-        :class="{ 'glass-app__mobile-tab--active': route.name === 'venues' || route.name === 'venues-event' }"
+        :class="{ 'glass-app__mobile-tab--active': VENUE_ROUTES.includes(route.name) }"
         @click="closeSidebar"
       >
         <i class="bi bi-geo-alt-fill" aria-hidden="true" />
@@ -598,19 +628,29 @@ const { canInstall, promptInstall } = usePwaInstall()
     </template>
 
     <template #nav>
-        <RouterLink
-          v-for="item in navItems"
-          :key="item.nameKey"
-          :to="item.path"
-          class="glass-sidebar__item"
-          :class="{ 'glass-sidebar__item--active': isActive(item) }"
-          @click="closeSidebar"
-        >
-          <span class="glass-sidebar__item-icon">
-            <i class="bi" :class="item.icon" aria-hidden="true"></i>
-          </span>
-          <span class="glass-sidebar__item-label"><I18nText :k="item.nameKey" /></span>
-        </RouterLink>
+        <template v-for="item in navItems" :key="item.nameKey">
+          <SidebarNavItem
+            v-if="item.children"
+            :label="t(item.nameKey)"
+            :icon="item.icon"
+            submenu-key="venues"
+            :children="venueNavChildren"
+            @select="goVenuesHome"
+            @select-child="goVenueChild"
+          />
+          <RouterLink
+            v-else
+            :to="item.path"
+            class="glass-sidebar__item"
+            :class="{ 'glass-sidebar__item--active': isActive(item) }"
+            @click="closeSidebar"
+          >
+            <span class="glass-sidebar__item-icon">
+              <i class="bi" :class="item.icon" aria-hidden="true"></i>
+            </span>
+            <span class="glass-sidebar__item-label"><I18nText :k="item.nameKey" /></span>
+          </RouterLink>
+        </template>
         <template v-if="isCoachApp">
           <div v-if="sidebarLoading" class="sidebar-list-loading">
             <i class="bi bi-arrow-repeat spin"></i>

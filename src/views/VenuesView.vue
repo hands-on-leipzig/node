@@ -22,7 +22,7 @@ import { fetchPublicVenues } from '@/services/publicVenues'
 import { fetchPublicEventLinks } from '@/services/publicEventLinks'
 import { publicPlanBase, publicPlanUrl } from '@/utils/publicPlan'
 import EventScheduleLink from '@/components/EventScheduleLink.vue'
-import SegmentSwitch from '@/components/SegmentSwitch.vue'
+import GlassBack from '@hands-on/glass/back'
 import logoFll from '@/assets/FIRSTLego_IconVert_RGB.png'
 import { BROWSER_BACK_EVENT, popOverlayHistory, pushOverlayHistory } from '@/utils/spaBrowserBack'
 
@@ -42,23 +42,25 @@ const planLinks = ref(new Map())
 const planLinksDone = ref(false)
 let planLinksRequest = null
 
-const TABS = ['regio', 'quali', 'final']
-
-function tabQuery(value) {
-  return value === 'regio' ? {} : { ansicht: value }
+const SECTION_ROUTE = {
+  regio: 'venues',
+  quali: 'venues-quali',
+  final: 'venues-final',
 }
 
-/** In the query so an open event and "back" keep the tab. */
-const tab = computed({
-  get: () => (TABS.includes(route.query.ansicht) ? route.query.ansicht : 'regio'),
-  set: (value) => {
-    const target = { name: 'venues', query: tabQuery(value) }
-    if (eventOpen.value) router.push(target)
-    else router.replace(target)
-  },
+/** Which Austragungsorte page is open. An event keeps the page it was opened from. */
+const section = computed(() => {
+  if (route.name === 'venues-quali') return 'quali'
+  if (route.name === 'venues-final') return 'final'
+  if (route.name === 'venues-event') {
+    const raw = route.query.from ?? route.query.ansicht
+    const value = Array.isArray(raw) ? raw[0] : raw
+    if (value === 'quali' || value === 'final') return value
+  }
+  return 'regio'
 })
 
-/** `/e/<path>` shows the event's public page in place of the tab content. */
+/** `/e/<path>` shows the event's public page in place of the list. */
 const eventOpen = computed(() => route.name === 'venues-event')
 
 const eventSrc = computed(() => {
@@ -76,14 +78,8 @@ const eventTitle = computed(() => {
 
 function closeEvent() {
   if (window.history.state?.back) router.back()
-  else router.push({ name: 'venues', query: tabQuery(tab.value) })
+  else router.push({ name: SECTION_ROUTE[section.value] || 'venues' })
 }
-
-const tabOptions = computed(() => [
-  { id: 'regio', label: t('venues.tabRegio') },
-  { id: 'quali', label: t('venues.tabQuali') },
-  { id: 'final', label: t('venues.tabFinal') },
-])
 
 function venuesOfType(type) {
   return venues.value.filter((venue) => (venue.type || 'regio') === type)
@@ -98,7 +94,7 @@ const soleFinal = computed(() => (finalVenues.value.length === 1 ? finalVenues.v
 
 const frameSrc = computed(() => {
   if (eventOpen.value) return eventSrc.value
-  if (tab.value === 'final' && soleFinal.value && planLinksDone.value) return venuePublicUrl(soleFinal.value)
+  if (section.value === 'final' && soleFinal.value && planLinksDone.value) return venuePublicUrl(soleFinal.value)
   return null
 })
 
@@ -120,7 +116,11 @@ function venueEventRoute(venue) {
   return {
     name: 'venues-event',
     params: { publicPath },
-    query: { ...tabQuery(tab.value), src: url, title: venue.name || '' },
+    query: {
+      ...(section.value === 'regio' ? {} : { from: section.value }),
+      src: url,
+      title: venue.name || '',
+    },
   }
 }
 
@@ -214,7 +214,7 @@ const pageViewHeight = ref(0)
 let scrollEl = null
 let sizeObserver = null
 
-/** An open event replaces hero and tab content; only the event page itself scrolls. */
+/** An open event replaces the hero and the list; only the event page itself scrolls. */
 const eventMode = computed(() => frameSrc.value !== null)
 
 function findScrollParent(el) {
@@ -310,26 +310,8 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
-      <div ref="barEl" class="venues-bar">
-        <SegmentSwitch
-          v-model="tab"
-          class="venues-switch"
-          :options="tabOptions"
-          :aria-label="t('venues.tabsLabel')"
-        >
-          <template #start>
-            <button
-              v-if="eventOpen"
-              type="button"
-              class="venues-back"
-              :title="t('venues.backToOverview')"
-              :aria-label="t('venues.backToOverview')"
-              @click="closeEvent"
-            >
-              <i class="bi bi-arrow-left" aria-hidden="true"></i>
-            </button>
-          </template>
-        </SegmentSwitch>
+      <div v-if="eventOpen" ref="barEl" class="venues-bar">
+        <GlassBack :label="t('venues.backToOverview')" @click="closeEvent" />
       </div>
 
       <div v-if="eventMode" class="venues-frame">
@@ -360,7 +342,7 @@ onBeforeUnmount(() => {
           <I18nText k="venues.noActiveSeason" />
         </p>
 
-        <template v-else-if="tab === 'regio'">
+        <template v-else-if="section === 'regio'">
           <p v-if="regioVenues.length === 0" class="venues-hint">
             <i class="bi bi-info-circle"></i>
             <I18nText k="venues.emptyListHint" />
@@ -379,7 +361,7 @@ onBeforeUnmount(() => {
           </VenuesCatalog>
         </template>
 
-        <template v-else-if="tab === 'quali'">
+        <template v-else-if="section === 'quali'">
           <p v-if="qualiVenues.length === 0" class="venues-hint">
             <i class="bi bi-info-circle"></i>
             <I18nText k="venues.noQuali" />
@@ -414,7 +396,7 @@ onBeforeUnmount(() => {
         </template>
 
         <VenueDetailModal
-          v-if="tab !== 'regio'"
+          v-if="section !== 'regio'"
           :show="!!selectedVenue"
           :venue="selectedVenueWithPlan"
           @close="() => closeVenueDetail()"
@@ -577,41 +559,13 @@ onBeforeUnmount(() => {
   color: var(--color-text);
 }
 .venues-bar {
-  position: sticky;
-  top: 0;
+  position: relative;
   z-index: 4;
+  display: flex;
   margin-bottom: 0.75rem;
 }
-/* The capsule floats without a backdrop; the catalog's opaque search bar keeps the gap below it. */
 .venues-page :deep(.venues-search-bar) {
   padding-top: 0.75rem;
-}
-.venues-switch {
-  max-width: 44rem;
-  margin: 0 auto;
-}
-.venues-back {
-  position: relative;
-  z-index: 2;
-  flex: 0 0 auto;
-  width: 3rem;
-  min-height: 3rem;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  border-radius: 1.5rem;
-  background: color-mix(in srgb, var(--color-text-muted) 10%, transparent);
-  color: var(--color-text);
-  font-size: 1.15rem;
-  cursor: pointer;
-  touch-action: manipulation;
-  -webkit-tap-highlight-color: transparent;
-}
-.venues-back:hover,
-.venues-back:focus-visible {
-  background: color-mix(in srgb, var(--color-accent) 14%, transparent);
-  color: var(--color-accent);
-  outline: none;
 }
 .venues-page.is-event {
   display: flex;
@@ -628,10 +582,8 @@ onBeforeUnmount(() => {
   box-sizing: border-box;
   padding: 0.25rem 0 0;
 }
-/* Half over the event page's top edge, floating above it. */
 .is-event .venues-bar {
-  position: relative;
-  margin-bottom: calc(var(--venues-bar-height) / -2);
+  margin-bottom: 0.75rem;
 }
 .venues-frame {
   flex: 1;

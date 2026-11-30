@@ -4,6 +4,21 @@ import { applyCoachLocaleFromProfile } from '@/i18n'
 import { getNodeCoachMe } from '@/services/draht'
 import { isCoachImpersonationActive, setImpersonatedCoach } from '@/utils/coachImpersonation'
 
+function withoutAnsicht(query) {
+  const next = { ...query }
+  delete next.ansicht
+  return next
+}
+
+/** Old switcher links (`?ansicht=`) land on the matching subpage. */
+function redirectVenueAnsicht(to) {
+  const view = Array.isArray(to.query.ansicht) ? to.query.ansicht[0] : to.query.ansicht
+  if (view === 'quali') return { name: 'venues-quali', query: withoutAnsicht(to.query), replace: true }
+  if (view === 'final') return { name: 'venues-final', query: withoutAnsicht(to.query), replace: true }
+  if (view === 'regio') return { name: 'venues', query: withoutAnsicht(to.query), replace: true }
+  return true
+}
+
 const routes = [
   {
     path: '/',
@@ -15,6 +30,19 @@ const routes = [
         name: 'venues',
         component: () => import('@/views/VenuesView.vue'),
         meta: { public: true, titleKey: 'venues.title' },
+        beforeEnter: redirectVenueAnsicht,
+      },
+      {
+        path: 'qualifikation',
+        name: 'venues-quali',
+        component: () => import('@/views/VenuesView.vue'),
+        meta: { public: true, titleKey: 'venues.tabQuali' },
+      },
+      {
+        path: 'finale',
+        name: 'venues-final',
+        component: () => import('@/views/VenuesView.vue'),
+        meta: { public: true, titleKey: 'venues.tabFinal' },
       },
       {
         path: 'e/:publicPath(.*)',
