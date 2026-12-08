@@ -106,6 +106,7 @@ export default {
         "detailClose": "Close",
         "detailAddress": "Address",
         "detailContact": "Contact",
+        "detailQualification": "Qualification",
         "detailSupport": "Information",
         "detailWebsite": "Open venue page",
         "detailNoContact": "No further contact details on file.",

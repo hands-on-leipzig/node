@@ -106,6 +106,7 @@ export default {
         "detailClose": "Schließen",
         "detailAddress": "Adresse",
         "detailContact": "Kontakt",
+        "detailQualification": "Qualifikation",
         "detailSupport": "Hinweise",
         "detailWebsite": "Standortseite öffnen",
         "detailNoContact": "Keine weiteren Kontaktdaten hinterlegt.",
