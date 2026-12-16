@@ -21,7 +21,11 @@ const forms = ref([])
 const loading = ref(false)
 const error = ref('')
 
-const activeEmail = computed(() => (signedIn.value && profileEmail.value ? profileEmail.value : email.value.trim()))
+// A confirmed mail code belongs to the entered address, even when signed in with another one.
+const activeEmail = computed(() => {
+  if (formToken.value) return email.value.trim()
+  return signedIn.value && profileEmail.value ? profileEmail.value : email.value.trim()
+})
 
 async function loadForms() {
   loading.value = true
