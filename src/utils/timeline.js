@@ -160,7 +160,7 @@ function isCancelledStep(step) {
  *   waiting?: boolean,
  *   warn?: boolean,
  *   coachAction: boolean,
- *   action: 'scroll-address'|'open-invoice'|null,
+ *   action: 'scroll-address'|'open-invoice'|'open-team'|null,
  *   labelKey: string|null,
  *   fromAlert?: object,
  *   items: object[],
@@ -482,7 +482,9 @@ export function applyTeamDataNotes(lanes, notes) {
     const hasGap = factors.some((factor) => factor.id === 'teamdata')
     const nextFactors = hasGap
       ? factors.map((factor) =>
-          factor.id === 'teamdata' ? { ...factor, done: false, hints: lines } : factor,
+          factor.id === 'teamdata'
+            ? { ...factor, done: false, coachAction: true, action: 'open-team', hints: lines }
+            : factor,
         )
       : [
           ...factors,
@@ -490,8 +492,8 @@ export function applyTeamDataNotes(lanes, notes) {
             id: 'teamdata',
             lane: 'participants',
             done: false,
-            coachAction: false,
-            action: null,
+            coachAction: true,
+            action: 'open-team',
             labelKey: 'detail.factorTeamData',
             items: [],
             hints: lines,

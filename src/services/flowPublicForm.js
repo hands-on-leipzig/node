@@ -69,3 +69,17 @@ export async function saveTeamForm(slug, email, teamId, meals, custom, formToken
   const { data } = await flowApi.post(`/public-team-form/${encodeURIComponent(slug)}/save`, body, { headers })
   return data?.form || null
 }
+
+/**
+ * Fotoerlaubnis per person: `[{ key, status: 'granted'|'denied'|null }]`, keys from `form.persons`.
+ * Returns the updated form.
+ */
+export async function savePhotoConsents(slug, email, teamId, consents, formToken = '') {
+  const headers = await flowFormHeaders(formToken)
+  const { data } = await flowApi.post(
+    `/public-team-form/${encodeURIComponent(slug)}/save`,
+    { email, team: teamId, photo_consents: consents },
+    { headers },
+  )
+  return data?.form || null
+}
