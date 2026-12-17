@@ -27,7 +27,9 @@ import { describeTeamDataGaps, playerFieldGaps } from '@/utils/teamDataGaps'
 import EventQuestionsFields from '@/components/EventQuestionsFields.vue'
 import PageTabs from '@hands-on/glass/page-tabs'
 import PhotoConsentField from '@/components/PhotoConsentField.vue'
-import { formHasOpenQuestions, formHasQuestions } from '@/utils/eventQuestions'
+import { formHasQuestions } from '@/utils/eventQuestions'
+import { cardHasDeliveryAddress, consentFormForTeam, formsForTeam, teamTabAttention } from '@/utils/teamAttention'
+import { setTeamAttention } from '@/composables/useTeamAttention'
 import { coachConsentKey, consentPersonsByKey, playerConsentKey } from '@/utils/photoConsent'
 import { getUserProfile } from '@/auth/keycloak'
 import { loadCoachEventForms, savePhotoConsents } from '@/services/flowPublicForm'
@@ -167,14 +169,6 @@ function statusLabel(obj) {
 
 function formatAddress(addr) {
   return formatOverviewAddress(addr, locale.value)
-}
-
-function cardHasDeliveryAddress(card) {
-  if (!card) return false
-  if (card.shipmentSchedule?.hasDeliveryAddress === false) return false
-  if (Number(card.delivery_adr) > 0) return true
-  const addr = card.overview?.delivery_address
-  return !!(addr && formatAddress(addr))
 }
 
 function onDeliveryAddressSaved(card) {
@@ -542,6 +536,9 @@ async function fetchTeam() {
   loading.value = true
   error.value = null
   team.value = null
+  eventQuestionForms.value = []
+  eventQuestionSlug.value = ''
+  eventQuestionsLoadedFor.value = ''
   try {
     const res = await getTeam(id.value)
     team.value = res.data
@@ -560,28 +557,32 @@ async function fetchTeam() {
 
 const eventQuestionForms = ref([])
 const eventQuestionSlug = ref('')
+/** Team id whose FLOW forms are loaded; until then the tab dots are not final. */
+const eventQuestionsLoadedFor = ref('')
 
 async function loadEventQuestions() {
-  const drahtEventId = team.value?.event?.id
-  const email = getUserProfile()?.email
-  if (!drahtEventId || !email || cancelled.value) {
-    eventQuestionForms.value = []
-    eventQuestionSlug.value = ''
-    return
-  }
+  const teamId = String(id.value)
   try {
+    const drahtEventId = team.value?.event?.id
+    const email = getUserProfile()?.email
+    if (!drahtEventId || !email || cancelled.value) {
+      eventQuestionForms.value = []
+      eventQuestionSlug.value = ''
+      return
+    }
     const data = await loadCoachEventForms(drahtEventId)
+    if (String(id.value) !== teamId) return
     if (!data?.enabled || !Array.isArray(data.forms)) {
       eventQuestionForms.value = []
       eventQuestionSlug.value = ''
       return
     }
-    const ref = String(team.value?.ref ?? '')
-    const forms = data.forms.filter((form) => ref === '' || String(form?.team?.team_number_hot ?? '') === ref)
     eventQuestionSlug.value = data.slug || ''
-    eventQuestionForms.value = forms.length ? forms : data.forms
+    eventQuestionForms.value = formsForTeam(team.value, data.forms)
   } catch {
-    eventQuestionForms.value = []
+    if (String(id.value) === teamId) eventQuestionForms.value = []
+  } finally {
+    if (String(id.value) === teamId) eventQuestionsLoadedFor.value = teamId
   }
 }
 
@@ -594,12 +595,7 @@ const hasEventQuestions = computed(() => eventQuestionForms.value.some((form) =>
 /* ---- Fotoerlaubnis per person, kept in FLOW (only when the event collects team data in JOIN) ---- */
 
 /** The FLOW form of exactly this team; other teams of the coach must not lend their people. */
-const consentForm = computed(() => {
-  const forms = eventQuestionForms.value
-  const ref = String(team.value?.ref ?? '')
-  if (ref !== '') return forms.find((form) => String(form?.team?.team_number_hot ?? '') === ref) || null
-  return forms.length === 1 ? forms[0] : null
-})
+const consentForm = computed(() => consentFormForTeam(team.value, eventQuestionForms.value))
 const consentPersons = computed(() => consentPersonsByKey(consentForm.value ? [consentForm.value] : []))
 const collectsConsent = computed(() => consentPersons.value.size > 0)
 const consentSavingKey = ref('')
@@ -689,20 +685,16 @@ const activeTab = computed(() => {
   return LEGACY_HASH_TAB[route.hash] || 'status'
 })
 
-/** Someone of the team (team member or coach) has no Fotoerlaubnis answer yet. */
-const photoConsentOpen = computed(() =>
-  canEditAnswers.value
-  && [...consentPersons.value.values()].some((person) => !person.photo_consent),
+/** Red dots of the tabs; the same rule marks this team in the main navigation. */
+const tabAttention = computed(() =>
+  teamTabAttention(team.value, eventQuestionForms.value, { players: displayedPlayers.value }),
 )
-const teamTabAttention = computed(() =>
-  !cancelled.value
-  && ((!teamDataLocked.value && teamDataNotes.value.length > 0) || photoConsentOpen.value),
-)
-const eventTabAttention = computed(() =>
-  canEditAnswers.value && eventQuestionForms.value.some((form) => formHasOpenQuestions(form)),
-)
-const billingTabAttention = computed(() =>
-  !cancelled.value && !!team.value && !cardHasDeliveryAddress(team.value),
+watch(
+  [tabAttention, eventQuestionsLoadedFor],
+  ([attention, loadedFor]) => {
+    if (team.value && loadedFor === String(id.value)) setTeamAttention(id.value, attention)
+  },
+  { deep: true },
 )
 
 /** Phones: equal-width compact tabs without icons, so all four fit. */
@@ -717,9 +709,9 @@ const tabs = computed(() => {
   const attention = t('teamDetail.tabAttention')
   return [
     { id: 'status', label: t('teamDetail.tabStatus'), icon: 'bi-flag' },
-    { id: 'team', label: t('teamDetail.tabTeam'), icon: 'bi-people', dot: teamTabAttention.value, dotTitle: attention },
-    { id: 'event', label: t('teamDetail.tabEvent'), icon: 'bi-calendar-event', dot: eventTabAttention.value, dotTitle: attention },
-    { id: 'billing', label: t('teamDetail.tabBilling'), icon: 'bi-truck', dot: billingTabAttention.value, dotTitle: attention },
+    { id: 'team', label: t('teamDetail.tabTeam'), icon: 'bi-people', dot: tabAttention.value.team, dotTitle: attention },
+    { id: 'event', label: t('teamDetail.tabEvent'), icon: 'bi-calendar-event', dot: tabAttention.value.event, dotTitle: attention },
+    { id: 'billing', label: t('teamDetail.tabBilling'), icon: 'bi-truck', dot: tabAttention.value.billing, dotTitle: attention },
   ].map((tab) => (narrow.value ? { ...tab, icon: undefined } : tab))
 })
 
