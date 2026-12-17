@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { saveTeamForm } from '@/services/flowPublicForm'
+import { customQuestionColumns, formHasOpenQuestions, questionKind } from '@/utils/eventQuestions'
 
 const props = defineProps({
   slug: { type: String, required: true },
@@ -19,21 +20,9 @@ const saving = ref(false)
 const error = ref('')
 const saved = ref(false)
 
-const customColumns = computed(() => (props.form?.columns || []).filter((column) => column.kind === 'custom'))
-
-function fieldKind(field) {
-  return field.type || field.editor || 'text'
-}
-
-function customOpen(field) {
-  const value = custom.value[field.field_key]
-  const kind = fieldKind(field)
-  if (kind === 'boolean') return value !== true && value !== false
-  if (kind === 'number') return value === null || value === undefined || value === ''
-  return value == null || String(value).trim() === ''
-}
-
-const answersOpen = computed(() => customColumns.value.some((field) => customOpen(field)))
+const customColumns = computed(() => customQuestionColumns(props.form))
+const fieldKind = questionKind
+const answersOpen = computed(() => formHasOpenQuestions(props.form, custom.value))
 
 watch(() => props.form, (form) => {
   custom.value = { ...(form?.custom || {}) }

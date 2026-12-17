@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted, computed, watch, nextTick } from 'vue'
+import { ref, onMounted, onBeforeUnmount, computed, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { getTeam, updateTeamPlayers, updateTeamPlayersComplete, updateTeamVersandaufschub, updateTeamLabel, checkCoCoachEmail, inviteCoCoach } from '@/services/draht'
@@ -25,6 +25,8 @@ import {
 } from '@/utils/playerAge'
 import { describeTeamDataGaps, playerFieldGaps } from '@/utils/teamDataGaps'
 import EventQuestionsFields from '@/components/EventQuestionsFields.vue'
+import PageTabs from '@hands-on/glass/page-tabs'
+import { formHasOpenQuestions } from '@/utils/eventQuestions'
 import { getUserProfile } from '@/auth/keycloak'
 import { loadCoachEventForms } from '@/services/flowPublicForm'
 
@@ -426,7 +428,7 @@ function scrollToCoCoachesSection() {
 }
 
 function dismissCoCoachBanner() {
-  router.replace({ name: 'team-detail', params: { id: id.value }, query: {} })
+  router.replace({ name: 'team-detail', params: { id: id.value }, query: { tab: 'team' } })
 }
 
 const coCoachModalOpen = ref(false)
@@ -595,8 +597,182 @@ const registeredEventLabel = computed(() => {
   return ev.label || ev.ref || (ev.id != null ? `Event ${ev.id}` : '')
 })
 
+/* ---- Tabs: Status · Team · Event · Rechnung & Versand ---- */
+
+const TAB_IDS = ['status', 'team', 'event', 'billing']
+/** Links from before the tabs pointed at sections; they open the tab that holds the section. */
+const LEGACY_HASH_TAB = { '#teilnehmende': 'team', '#detail-addresses': 'billing', '#event-fragen': 'event' }
+
+const activeTab = computed(() => {
+  const fromQuery = String(route.query.tab || '')
+  if (TAB_IDS.includes(fromQuery)) return fromQuery
+  if (route.query.focus === 'coCoaches') return 'team'
+  return LEGACY_HASH_TAB[route.hash] || 'status'
+})
+
+/** Photo consent or meal still open for a team member the coach can still answer for. */
+const playersAnswersOpen = computed(() =>
+  canEditAnswers.value
+  && displayedPlayers.value.some((p) => !(p.photo === 'yes' || p.photo === 'no') || !p.meal),
+)
+const teamTabAttention = computed(() =>
+  !cancelled.value
+  && ((!teamDataLocked.value && teamDataNotes.value.length > 0) || playersAnswersOpen.value),
+)
+const eventTabAttention = computed(() =>
+  canEditAnswers.value && eventQuestionForms.value.some((form) => formHasOpenQuestions(form)),
+)
+const billingTabAttention = computed(() =>
+  !cancelled.value && !!team.value && !cardHasDeliveryAddress(team.value),
+)
+
+/** Phones: equal-width compact tabs without icons, so all four fit. */
+const NARROW_QUERY = '(max-width: 640px)'
+const narrow = ref(typeof window !== 'undefined' && !!window.matchMedia?.(NARROW_QUERY).matches)
+let narrowQuery = null
+function syncNarrow() {
+  narrow.value = !!narrowQuery?.matches
+}
+
+const tabs = computed(() => {
+  const attention = t('teamDetail.tabAttention')
+  return [
+    { id: 'status', label: t('teamDetail.tabStatus'), icon: 'bi-flag' },
+    { id: 'team', label: t('teamDetail.tabTeam'), icon: 'bi-people', dot: teamTabAttention.value, dotTitle: attention },
+    { id: 'event', label: t('teamDetail.tabEvent'), icon: 'bi-calendar-event', dot: eventTabAttention.value, dotTitle: attention },
+    { id: 'billing', label: t('teamDetail.tabBilling'), icon: 'bi-truck', dot: billingTabAttention.value, dotTitle: attention },
+  ].map((tab) => (narrow.value ? { ...tab, icon: undefined } : tab))
+})
+
+const tabsAnchorEl = ref(null)
+const tabsStuck = ref(false)
+const tabDirection = ref('forward')
+/** Scroll offset per tab, so coming back lands where the coach left off. */
+const tabScroll = {}
+let scrollEl = null
+let stuckObserver = null
+let restoreScrollOnSwitch = false
+
+function findScrollParent(el) {
+  let node = el?.parentElement
+  while (node && node !== document.body) {
+    const { overflowY } = getComputedStyle(node)
+    if (overflowY === 'auto' || overflowY === 'scroll') return node
+    node = node.parentElement
+  }
+  return document.scrollingElement || document.documentElement
+}
+
+/** Scroll offset at which the tab bar starts to stick. */
+function tabsStickyStart() {
+  if (!scrollEl || !tabsAnchorEl.value) return 0
+  const isDocument = scrollEl === document.scrollingElement || scrollEl === document.documentElement
+  const rootTop = isDocument ? 0 : scrollEl.getBoundingClientRect().top
+  return tabsAnchorEl.value.getBoundingClientRect().top - rootTop + scrollEl.scrollTop
+}
+
+function selectTab(next) {
+  if (!TAB_IDS.includes(next) || next === activeTab.value) return
+  tabDirection.value = TAB_IDS.indexOf(next) > TAB_IDS.indexOf(activeTab.value) ? 'forward' : 'back'
+  if (scrollEl) {
+    tabScroll[activeTab.value] = scrollEl.scrollTop
+    // Only jump when the bar is stuck; with the header in view the page stays put.
+    restoreScrollOnSwitch = scrollEl.scrollTop >= tabsStickyStart() - 1
+  }
+  const query = { ...route.query }
+  delete query.focus
+  if (next === 'status') delete query.tab
+  else query.tab = next
+  // Switching tabs is not a navigation step: replace, like a native tab bar.
+  router.replace({ query, hash: '' })
+}
+
+function onStatusNavigate(target) {
+  if (target === 'address') selectTab('billing')
+  else if (target === 'team') selectTab('team')
+}
+
+watch(
+  activeTab,
+  (tab) => {
+    if (!restoreScrollOnSwitch || !scrollEl) return
+    restoreScrollOnSwitch = false
+    const start = tabsStickyStart()
+    scrollEl.scrollTop = Math.max(start, tabScroll[tab] ?? start)
+  },
+  { flush: 'post' },
+)
+
+function observeStuck() {
+  stuckObserver?.disconnect()
+  stuckObserver = null
+  const anchor = tabsAnchorEl.value
+  if (!anchor || typeof IntersectionObserver === 'undefined') return
+  scrollEl = findScrollParent(anchor)
+  const isDocument = scrollEl === document.scrollingElement || scrollEl === document.documentElement
+  stuckObserver = new IntersectionObserver(
+    ([entry]) => {
+      const rootTop = entry.rootBounds?.top ?? 0
+      tabsStuck.value = !entry.isIntersecting && entry.boundingClientRect.top < rootTop
+    },
+    { root: isDocument ? null : scrollEl, threshold: 0 },
+  )
+  stuckObserver.observe(anchor)
+}
+
+watch(tabsAnchorEl, () => observeStuck(), { flush: 'post' })
+
+/* Swipe left / right on the content switches tabs, like a native pager. */
+const SWIPE_MIN_X = 64
+const SWIPE_EDGE = 24
+let swipeStart = null
+
+function onSwipeStart(event) {
+  swipeStart = null
+  if (event.touches.length !== 1) return
+  const target = event.target
+  // Inputs keep their own gestures; the player table scrolls sideways on phones.
+  if (target instanceof Element && target.closest('input, select, textarea, [contenteditable="true"], .detail-players-wrap')) return
+  const touch = event.touches[0]
+  // Screen edges belong to the browser's back / forward gesture.
+  if (touch.clientX < SWIPE_EDGE || touch.clientX > window.innerWidth - SWIPE_EDGE) return
+  swipeStart = { x: touch.clientX, y: touch.clientY, time: Date.now() }
+}
+
+function onSwipeEnd(event) {
+  const start = swipeStart
+  swipeStart = null
+  const touch = event.changedTouches?.[0]
+  if (!start || !touch) return
+  const dx = touch.clientX - start.x
+  const dy = touch.clientY - start.y
+  if (Math.abs(dx) < SWIPE_MIN_X || Math.abs(dx) < Math.abs(dy) * 1.8 || Date.now() - start.time > 700) return
+  if (window.getSelection?.()?.toString()) return
+  const next = TAB_IDS[TAB_IDS.indexOf(activeTab.value) + (dx < 0 ? 1 : -1)]
+  if (next) selectTab(next)
+}
+
+function onSwipeCancel() {
+  swipeStart = null
+}
+
+onMounted(() => {
+  if (typeof window === 'undefined' || !window.matchMedia) return
+  narrowQuery = window.matchMedia(NARROW_QUERY)
+  syncNarrow()
+  narrowQuery.addEventListener('change', syncNarrow)
+})
+
+onBeforeUnmount(() => {
+  narrowQuery?.removeEventListener('change', syncNarrow)
+  stuckObserver?.disconnect()
+})
+
 onMounted(fetchTeam)
-watch(id, fetchTeam)
+watch(id, () => {
+  for (const key of Object.keys(tabScroll)) delete tabScroll[key]
+  fetchTeam()
+})
 
 watch(
   () => route.query.focus,
@@ -638,395 +814,425 @@ watch(
         <i class="bi bi-slash-circle" aria-hidden="true"></i>
         <span><I18nText k="detail.cancelledBanner" /></span>
       </p>
-      <FutureEnrollmentContextBanner v-if="!cancelled" kind="team" :card="team" />
-
-      <!-- 2) Status -->
-      <h3 class="detail-section-title">{{ t('detail.sectionStatus') }}</h3>
-      <TeklaStatusBoard
-        v-if="timelineSteps.length || timelineAlert"
-        :steps="timelineSteps"
-        :alert="timelineAlert"
-        :locale="locale"
-        tekla-type="teams"
-        :tekla-id="team.id"
-        :shipment-schedule="shipmentScheduleProp"
-        :versandaufschub="showShipmentSchedule ? (team.versandaufschub ?? null) : undefined"
-        :read-only="cancelled"
-        :team-data-notes="teamDataNotes"
-        class="detail-timeline-first"
-        @versandaufschub-save="saveVersandaufschub"
-      />
-
-      <div v-if="teamDataLocked && !cancelled" class="detail-lock" role="status">
-        <p>{{ teamDataLockedText }}</p>
-        <div v-if="eventContacts.length" class="detail-lock-contacts">
-          <p class="detail-lock-contacts-label">{{ t('detail.teamDataLockedContact') }}</p>
-          <p v-for="(contact, index) in eventContacts" :key="'event-contact-' + index" class="detail-lock-contact">
-            <span v-if="contact.name">{{ contact.name }}</span>
-            <a v-if="contactMailHref(contact.email)" :href="contactMailHref(contact.email)">{{ contact.email }}</a>
-            <span v-else-if="contact.email">{{ contact.email }}</span>
-            <span v-if="contact.infos" class="detail-lock-contact-infos">{{ contact.infos }}</span>
-          </p>
-        </div>
-        <p v-else class="detail-lock-fallback">{{ t('detail.teamDataContactRpMissing') }}</p>
+      <div ref="tabsAnchorEl" class="detail-tabs-anchor" aria-hidden="true"></div>
+      <div class="detail-tabs-bar" :class="{ 'detail-tabs-bar--stuck': tabsStuck }">
+        <PageTabs
+          :tabs="tabs"
+          :model-value="activeTab"
+          :aria-label="t('teamDetail.tabsLabel')"
+          :fill="narrow"
+          :compact="narrow"
+          @update:model-value="selectTab"
+        />
       </div>
 
-      <section class="detail-section detail-section-event">
-        <h3 class="detail-section-title"><I18nText k="teamDetail.event" /></h3>
-        <p v-if="registeredEventLabel" class="detail-event-current">{{ registeredEventLabel }}</p>
-        <EventScheduleLink v-if="registeredEventLabel" :event="team.event" />
-        <p v-if="!registeredEventLabel" class="detail-hint">
-          <I18nText k="teamDetail.noEventRegistered" />
-        </p>
-      </section>
+      <div
+        class="detail-tab-panels"
+        @touchstart.passive="onSwipeStart"
+        @touchend.passive="onSwipeEnd"
+        @touchcancel.passive="onSwipeCancel"
+      >
+        <Transition :name="`detail-tab-${tabDirection}`">
+          <div v-if="activeTab === 'status'" key="status" class="detail-tab-panel" role="tabpanel">
+            <FutureEnrollmentContextBanner v-if="!cancelled" kind="team" :card="team" />
+            <TeklaStatusBoard
+              v-if="timelineSteps.length || timelineAlert"
+              :steps="timelineSteps"
+              :alert="timelineAlert"
+              :locale="locale"
+              tekla-type="teams"
+              :tekla-id="team.id"
+              :shipment-schedule="shipmentScheduleProp"
+              :versandaufschub="showShipmentSchedule ? (team.versandaufschub ?? null) : undefined"
+              :read-only="cancelled"
+              :team-data-notes="teamDataNotes"
+              class="detail-timeline-first"
+              @navigate="onStatusNavigate"
+              @versandaufschub-save="saveVersandaufschub"
+            />
+          </div>
 
-      <h3 class="detail-section-title">{{ t('detail.sectionBilling') }}</h3>
-      <div class="detail-overview">
-      <!-- 3) Coach infos (all fields, placeholder when missing) -->
-      <section id="team-co-coaches-anchor" class="detail-section">
-        <dl class="detail-meta">
-          <dt><I18nText k="detail.coach" /></dt>
-          <dd>
-            <template v-if="team.coach">
-              <template
-                v-if="team.coach.name || [team.coach.firstname, team.coach.lastname].filter(Boolean).join(' ')"
-              >
-                {{ team.coach.name || [team.coach.firstname, team.coach.lastname].filter(Boolean).join(' ') }}
-              </template>
-              <I18nText v-else k="detail.noData" />
-              <span v-if="team.coach.email" class="detail-meta-extra">{{ team.coach.email }}</span>
-            </template>
-            <template v-else><I18nText k="detail.noData" /></template>
-          </dd>
-          <dt><I18nText k="detail.coCoaches" /></dt>
-          <dd class="detail-coaches-dd">
-            <div v-if="route.query.focus === 'coCoaches'" class="detail-co-coach-banner" role="note">
-              <p class="detail-co-coach-banner-text"><I18nText k="teamDetail.coCoachFocusBanner" /></p>
-              <button type="button" class="detail-btn detail-btn-ghost detail-co-coach-banner-dismiss" @click="dismissCoCoachBanner">
-                <I18nText k="teamDetail.coCoachFocusDismiss" />
-              </button>
+          <div v-else-if="activeTab === 'team'" key="team" class="detail-tab-panel" role="tabpanel">
+            <div v-if="teamDataLocked && !cancelled" class="detail-lock" role="status">
+              <p>{{ teamDataLockedText }}</p>
+              <div v-if="eventContacts.length" class="detail-lock-contacts">
+                <p class="detail-lock-contacts-label">{{ t('detail.teamDataLockedContact') }}</p>
+                <p v-for="(contact, index) in eventContacts" :key="'event-contact-' + index" class="detail-lock-contact">
+                  <span v-if="contact.name">{{ contact.name }}</span>
+                  <a v-if="contactMailHref(contact.email)" :href="contactMailHref(contact.email)">{{ contact.email }}</a>
+                  <span v-else-if="contact.email">{{ contact.email }}</span>
+                  <span v-if="contact.infos" class="detail-lock-contact-infos">{{ contact.infos }}</span>
+                </p>
+              </div>
+              <p v-else class="detail-lock-fallback">{{ t('detail.teamDataContactRpMissing') }}</p>
             </div>
-            <p v-if="!(team.co_coaches && team.co_coaches.length)" class="detail-coaches-empty">
-              <I18nText k="detail.coCoachesEmpty" />
-            </p>
-            <p v-else class="detail-coaches">
-              <span v-for="(c, i) in team.co_coaches" :key="'c-' + i">{{ c.name || [c.firstname, c.lastname].filter(Boolean).join(' ') }}{{ c.email ? ' (' + c.email + ')' : '' }}</span>
-            </p>
-            <button
-              v-if="!cancelled"
-              type="button"
-              class="detail-btn detail-btn-primary detail-coaches-add"
-              @click="openCoCoachModal"
-            >
-              <i class="bi bi-person-plus" aria-hidden="true" />
-              <I18nText k="dashboard.addCoCoachButton" />
-            </button>
-          </dd>
-          <dt><I18nText k="detail.ort" /></dt>
-          <dd>
-            <template v-if="team.ort">{{ team.ort }}</template>
-            <I18nText v-else k="detail.noData" />
-          </dd>
-          <dt><I18nText k="detail.institution" /></dt>
-          <dd>
-            <template v-if="team.institution">{{ team.institution }}</template>
-            <I18nText v-else k="detail.noData" />
-          </dd>
-        </dl>
-      </section>
 
-      <!-- 4) Invoice + shipping address (always both, placeholder when missing) -->
-      <section id="detail-addresses" class="detail-section detail-section-addresses">
-        <h3 class="detail-section-title"><I18nText k="wizard.stepAddresses" /></h3>
-        <p class="detail-address-label"><I18nText k="detail.billingAddress" /></p>
-        <p class="detail-address">
-          <template
-            v-if="team.overview && team.overview.billing_address && formatAddress(team.overview.billing_address)"
-          >
-            {{ formatAddress(team.overview.billing_address) }}
-          </template>
-          <I18nText v-else k="detail.noData" />
-        </p>
-        <p class="detail-address-label"><I18nText k="detail.deliveryAddress" /></p>
-        <p v-if="cardHasDeliveryAddress(team)" class="detail-address">
-          {{ formatAddress(team.overview.delivery_address) }}
-        </p>
-        <DetailDeliveryAddressForm
-          v-else-if="!cancelled"
-          tekla-type="teams"
-          :tekla-id="team.id"
-          :minor-locked="isMinorCoach"
-          @saved="onDeliveryAddressSaved"
-        />
-        <p v-else class="detail-address"><I18nText k="detail.noData" /></p>
-      </section>
-      </div>
-
-      <!-- Players -->
-      <section id="teilnehmende" class="detail-section detail-section-wide">
-        <h3 class="detail-section-title"><I18nText k="detail.players" /></h3>
-        <div class="detail-players-block">
-          <i18n-t
-            v-if="teamDataDeadlineLabel && !teamDataLocked && !cancelled"
-            keypath="detail.teamDataDeadline"
-            tag="p"
-            class="detail-hint"
-          >
-            <template #date><strong>{{ teamDataDeadlineLabel }}</strong></template>
-          </i18n-t>
-          <i18n-t
-            v-if="answersDeadlineLabel && !answersLocked && !cancelled"
-            keypath="detail.answersDeadline"
-            tag="p"
-            class="detail-hint"
-          >
-            <template #date><strong>{{ answersDeadlineLabel }}</strong></template>
-          </i18n-t>
-          <label v-if="!cancelled && hasTeamDataConfirmation" class="detail-complete">
-            <input
-              type="checkbox"
-              :checked="!!team.playersComplete"
-              :disabled="teamDataLocked || savingComplete"
-              @change="onCompleteChange"
-            >
-            {{ t('detail.teamDataComplete') }}
-          </label>
-          <i18n-t
-            v-if="playerAgeRule && !cancelled"
-            keypath="detail.playerAgeHint"
-            tag="p"
-            class="detail-hint"
-          >
-            <template #date><strong>{{ formatAgeReferenceDate(playerAgeRule, locale) }}</strong></template>
-            <template #min>{{ playerAgeRule.minAge }}</template>
-            <template #max>{{ playerAgeRule.maxAge }}</template>
-          </i18n-t>
-          <div v-if="displayedPlayers.length || isAddingPlayer" class="detail-players-wrap">
-            <table class="detail-players-table">
-              <thead>
-                <tr>
-                  <th scope="col"><I18nText k="detail.firstname" /></th>
-                  <th scope="col"><I18nText k="detail.lastname" /></th>
-                  <th scope="col"><I18nText k="detail.gender" /></th>
-                  <th scope="col"><I18nText k="detail.dateOfBirth" /></th>
-                  <th scope="col"><I18nText k="detail.photoConsent" /></th>
-                  <th scope="col"><I18nText k="detail.meal" /></th>
-                  <th scope="col" class="detail-players-actions-col">
-                    <span class="detail-sr"><I18nText k="detail.edit" /></span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                <template v-for="(p, idx) in displayedPlayers" :key="'p-' + idx">
-                  <tr v-if="editingPlayerIndex === idx" class="detail-players-row detail-players-row--edit">
-                    <td>
-                      <input
-                        :id="'player-edit-firstname-' + idx"
-                        v-model="editingPlayer.firstname"
-                        class="detail-player-input"
-                        autocomplete="off"
-                        :aria-label="t('detail.firstname')"
-                      />
-                    </td>
-                    <td>
-                      <input
-                        :id="'player-edit-lastname-' + idx"
-                        v-model="editingPlayer.name"
-                        class="detail-player-input"
-                        autocomplete="off"
-                        :aria-label="t('detail.lastname')"
-                      />
-                    </td>
-                    <td>
-                      <CustomSelect
-                        :id="'player-edit-gender-' + idx"
-                        v-model="editingPlayer.gender"
-                        size="sm"
-                        class="detail-player-select-wrap"
-                        :options="genderOptions"
-                        :placeholder="t('detail.chooseOption')"
-                      />
-                    </td>
-                    <td>
-                      <input
-                        :id="'player-edit-birthday-' + idx"
-                        v-model="editingPlayer.birthdayStr"
-                        type="date"
-                        class="detail-player-input"
-                        :class="{ 'detail-player-input--invalid': editingPlayerAgeError }"
-                        :aria-invalid="!!editingPlayerAgeError"
-                        :aria-label="t('detail.dateOfBirth')"
-                        :disabled="!canEditPlayers"
-                      />
-                    </td>
-                    <td>
-                      <CustomSelect
-                        :id="'player-edit-photo-' + idx"
-                        v-model="editingPlayer.photo"
-                        size="sm"
-                        class="detail-player-select-wrap"
-                        :options="photoOptions"
-                        :disabled="!canEditAnswers"
-                      />
-                    </td>
-                    <td>
-                      <CustomSelect
-                        :id="'player-edit-meal-' + idx"
-                        v-model="editingPlayer.meal"
-                        size="sm"
-                        class="detail-player-select-wrap"
-                        :options="mealOptions"
-                        :disabled="!canEditAnswers"
-                      />
-                    </td>
-                    <td class="detail-players-actions-cell">
-                      <div class="detail-player-actions">
-                        <button type="button" class="detail-btn detail-btn-primary" :disabled="!!editingPlayerAgeError" @click="saveEditPlayer"><I18nText k="common.save" /></button>
-                        <button type="button" class="detail-btn" @click="cancelEditPlayer"><I18nText k="common.cancel" /></button>
-                      </div>
-                    </td>
-                  </tr>
-                  <tr
-                    v-else
-                    class="detail-players-row"
-                    :class="{ 'detail-players-row--warn': playerMissingText(p) || playerAgeWarning(p) }"
+            <section id="team-co-coaches-anchor" class="detail-section">
+              <h3 class="detail-section-title">{{ t('teamDetail.sectionCoaches') }}</h3>
+              <dl class="detail-meta">
+                <dt><I18nText k="detail.coach" /></dt>
+                <dd>
+                  <template v-if="team.coach">
+                    <template
+                      v-if="team.coach.name || [team.coach.firstname, team.coach.lastname].filter(Boolean).join(' ')"
+                    >
+                      {{ team.coach.name || [team.coach.firstname, team.coach.lastname].filter(Boolean).join(' ') }}
+                    </template>
+                    <I18nText v-else k="detail.noData" />
+                    <span v-if="team.coach.email" class="detail-meta-extra">{{ team.coach.email }}</span>
+                  </template>
+                  <template v-else><I18nText k="detail.noData" /></template>
+                </dd>
+                <dt><I18nText k="detail.coCoaches" /></dt>
+                <dd class="detail-coaches-dd">
+                  <div v-if="route.query.focus === 'coCoaches'" class="detail-co-coach-banner" role="note">
+                    <p class="detail-co-coach-banner-text"><I18nText k="teamDetail.coCoachFocusBanner" /></p>
+                    <button type="button" class="detail-btn detail-btn-ghost detail-co-coach-banner-dismiss" @click="dismissCoCoachBanner">
+                      <I18nText k="teamDetail.coCoachFocusDismiss" />
+                    </button>
+                  </div>
+                  <p v-if="!(team.co_coaches && team.co_coaches.length)" class="detail-coaches-empty">
+                    <I18nText k="detail.coCoachesEmpty" />
+                  </p>
+                  <p v-else class="detail-coaches">
+                    <span v-for="(c, i) in team.co_coaches" :key="'c-' + i">{{ c.name || [c.firstname, c.lastname].filter(Boolean).join(' ') }}{{ c.email ? ' (' + c.email + ')' : '' }}</span>
+                  </p>
+                  <button
+                    v-if="!cancelled"
+                    type="button"
+                    class="detail-btn detail-btn-primary detail-coaches-add"
+                    @click="openCoCoachModal"
                   >
-                    <td>{{ p.firstname || '—' }}</td>
-                    <td>{{ p.name || '—' }}</td>
-                    <td>{{ playerGenderLabel(p) || '—' }}</td>
-                    <td>{{ playerBirthdayLabel(p) || '—' }}</td>
-                    <td>{{ optionLabel(photoOptions, p.photo) }}</td>
-                    <td>{{ optionLabel(mealOptions, p.meal) }}</td>
-                    <td class="detail-players-actions-cell">
-                      <div v-if="canEditPersonRow" class="detail-player-actions">
-                        <button type="button" class="detail-btn detail-btn-ghost" @click="startEditPlayer(idx)" :aria-label="t('detail.edit')"><i class="bi bi-pencil"></i></button>
-                        <button type="button" class="detail-btn detail-btn-ghost" @click="removePlayer(idx)" :aria-label="t('detail.remove')"><i class="bi bi-trash"></i></button>
-                      </div>
-                    </td>
-                  </tr>
-                  <tr v-if="editingPlayerIndex === idx && editingPlayerAgeError" class="detail-players-note">
-                    <td colspan="7">
-                      <p class="detail-message detail-message-error" role="alert">
-                        <i class="bi bi-exclamation-circle" aria-hidden="true"></i>{{ editingPlayerAgeError }}
-                      </p>
-                    </td>
-                  </tr>
-                  <tr v-else-if="editingPlayerIndex !== idx && (playerMissingText(p) || playerAgeWarning(p))" class="detail-players-note">
-                    <td colspan="7">
-                      <p v-if="playerMissingText(p)" class="detail-player-missing">
-                        <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
-                        {{ playerMissingText(p) }}
-                      </p>
-                      <p v-if="playerAgeWarning(p)" class="detail-player-warning">
-                        <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
-                        {{ playerAgeWarning(p) }}
-                      </p>
-                    </td>
-                  </tr>
-                </template>
-                <tr v-if="isAddingPlayer" class="detail-players-row detail-players-row--edit">
-                  <td>
-                    <input
-                      id="player-new-firstname"
-                      v-model="newPlayer.firstname"
-                      class="detail-player-input"
-                      autocomplete="off"
-                      :aria-label="t('detail.firstname')"
-                    />
-                  </td>
-                  <td>
-                    <input
-                      id="player-new-lastname"
-                      v-model="newPlayer.name"
-                      class="detail-player-input"
-                      autocomplete="off"
-                      :aria-label="t('detail.lastname')"
-                    />
-                  </td>
-                  <td>
-                    <CustomSelect
-                      id="player-new-gender"
-                      v-model="newPlayer.gender"
-                      size="sm"
-                      class="detail-player-select-wrap"
-                      :options="genderOptions"
-                      :placeholder="t('detail.chooseOption')"
-                    />
-                  </td>
-                  <td>
-                    <input
-                      id="player-new-birthday"
-                      v-model="newPlayer.birthdayStr"
-                      type="date"
-                      class="detail-player-input"
-                      :class="{ 'detail-player-input--invalid': newPlayerAgeError }"
-                      :aria-invalid="!!newPlayerAgeError"
-                        :aria-label="t('detail.dateOfBirth')"
-                      />
-                    </td>
-                    <td>
-                      <CustomSelect
-                        id="player-new-photo"
-                        v-model="newPlayer.photo"
-                        size="sm"
-                        class="detail-player-select-wrap"
-                        :options="photoOptions"
-                        :disabled="!canEditAnswers"
-                      />
-                    </td>
-                    <td>
-                      <CustomSelect
-                        id="player-new-meal"
-                        v-model="newPlayer.meal"
-                        size="sm"
-                        class="detail-player-select-wrap"
-                        :options="mealOptions"
-                        :disabled="!canEditAnswers"
-                      />
-                    </td>
-                    <td class="detail-players-actions-cell">
-                      <div class="detail-player-actions">
-                        <button type="button" class="detail-btn detail-btn-primary" :disabled="!!newPlayerAgeError" @click="addPlayer"><I18nText k="detail.add" /></button>
-                      <button type="button" class="detail-btn" @click="cancelAddPlayer"><I18nText k="common.cancel" /></button>
-                    </div>
-                  </td>
-                </tr>
-                <tr v-if="isAddingPlayer && newPlayerAgeError" class="detail-players-note">
-                  <td colspan="7">
-                    <p class="detail-message detail-message-error" role="alert">
-                      <i class="bi bi-exclamation-circle" aria-hidden="true"></i>{{ newPlayerAgeError }}
-                    </p>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <p v-else class="detail-players-empty"><I18nText k="detail.playersEmpty" /></p>
-          <div v-if="canEditPlayers" class="detail-players-toolbar">
-            <p v-if="teamMaxPlayers != null && teamAtMaxPlayers && !isAddingPlayer" class="detail-empty-hint">
-              <I18nText k="detail.playersMaxReached" :values="{ max: teamMaxPlayers }" />
-            </p>
-            <button v-else-if="!isAddingPlayer" type="button" class="detail-btn detail-btn-primary" @click="startAddPlayer"><I18nText k="detail.addPlayer" /></button>
-          </div>
-          <div v-if="savingPlayers" class="detail-saving-hint"><I18nText k="dashboard.loading" /></div>
-          <p v-if="playersError" class="detail-message detail-message-error" role="alert">
-            <i class="bi bi-exclamation-circle" aria-hidden="true"></i>{{ playersError }}
-          </p>
-        </div>
-      </section>
+                    <i class="bi bi-person-plus" aria-hidden="true" />
+                    <I18nText k="dashboard.addCoCoachButton" />
+                  </button>
+                </dd>
+              </dl>
+            </section>
 
-      <section v-if="eventQuestionForms.length" id="event-fragen" class="detail-section detail-section-wide">
-        <h3 class="detail-section-title">{{ t('detail.sectionEventQuestions') }}</h3>
-        <p class="detail-hint">{{ t('detail.eventQuestionsHint') }}</p>
-        <EventQuestionsFields
-          v-for="(form, index) in eventQuestionForms"
-          :key="form.team?.id || index"
-          :slug="eventQuestionSlug"
-          :email="getUserProfile()?.email || ''"
-          :form="form"
-          @saved="onEventQuestionSaved(index, $event)"
-        />
-      </section>
+            <section id="teilnehmende" class="detail-section detail-section-wide">
+              <h3 class="detail-section-title"><I18nText k="detail.players" /></h3>
+              <div class="detail-players-block">
+                <i18n-t
+                  v-if="teamDataDeadlineLabel && !teamDataLocked && !cancelled"
+                  keypath="detail.teamDataDeadline"
+                  tag="p"
+                  class="detail-hint"
+                >
+                  <template #date><strong>{{ teamDataDeadlineLabel }}</strong></template>
+                </i18n-t>
+                <i18n-t
+                  v-if="answersDeadlineLabel && !answersLocked && !cancelled"
+                  keypath="detail.answersDeadline"
+                  tag="p"
+                  class="detail-hint"
+                >
+                  <template #date><strong>{{ answersDeadlineLabel }}</strong></template>
+                </i18n-t>
+                <label v-if="!cancelled && hasTeamDataConfirmation" class="detail-complete">
+                  <input
+                    type="checkbox"
+                    :checked="!!team.playersComplete"
+                    :disabled="teamDataLocked || savingComplete"
+                    @change="onCompleteChange"
+                  >
+                  {{ t('detail.teamDataComplete') }}
+                </label>
+                <i18n-t
+                  v-if="playerAgeRule && !cancelled"
+                  keypath="detail.playerAgeHint"
+                  tag="p"
+                  class="detail-hint"
+                >
+                  <template #date><strong>{{ formatAgeReferenceDate(playerAgeRule, locale) }}</strong></template>
+                  <template #min>{{ playerAgeRule.minAge }}</template>
+                  <template #max>{{ playerAgeRule.maxAge }}</template>
+                </i18n-t>
+                <div v-if="displayedPlayers.length || isAddingPlayer" class="detail-players-wrap">
+                  <table class="detail-players-table">
+                    <thead>
+                      <tr>
+                        <th scope="col"><I18nText k="detail.firstname" /></th>
+                        <th scope="col"><I18nText k="detail.lastname" /></th>
+                        <th scope="col"><I18nText k="detail.gender" /></th>
+                        <th scope="col"><I18nText k="detail.dateOfBirth" /></th>
+                        <th scope="col"><I18nText k="detail.photoConsent" /></th>
+                        <th scope="col"><I18nText k="detail.meal" /></th>
+                        <th scope="col" class="detail-players-actions-col">
+                          <span class="detail-sr"><I18nText k="detail.edit" /></span>
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <template v-for="(p, idx) in displayedPlayers" :key="'p-' + idx">
+                        <tr v-if="editingPlayerIndex === idx" class="detail-players-row detail-players-row--edit">
+                          <td>
+                            <input
+                              :id="'player-edit-firstname-' + idx"
+                              v-model="editingPlayer.firstname"
+                              class="detail-player-input"
+                              autocomplete="off"
+                              :aria-label="t('detail.firstname')"
+                            />
+                          </td>
+                          <td>
+                            <input
+                              :id="'player-edit-lastname-' + idx"
+                              v-model="editingPlayer.name"
+                              class="detail-player-input"
+                              autocomplete="off"
+                              :aria-label="t('detail.lastname')"
+                            />
+                          </td>
+                          <td>
+                            <CustomSelect
+                              :id="'player-edit-gender-' + idx"
+                              v-model="editingPlayer.gender"
+                              size="sm"
+                              class="detail-player-select-wrap"
+                              :options="genderOptions"
+                              :placeholder="t('detail.chooseOption')"
+                            />
+                          </td>
+                          <td>
+                            <input
+                              :id="'player-edit-birthday-' + idx"
+                              v-model="editingPlayer.birthdayStr"
+                              type="date"
+                              class="detail-player-input"
+                              :class="{ 'detail-player-input--invalid': editingPlayerAgeError }"
+                              :aria-invalid="!!editingPlayerAgeError"
+                              :aria-label="t('detail.dateOfBirth')"
+                              :disabled="!canEditPlayers"
+                            />
+                          </td>
+                          <td>
+                            <CustomSelect
+                              :id="'player-edit-photo-' + idx"
+                              v-model="editingPlayer.photo"
+                              size="sm"
+                              class="detail-player-select-wrap"
+                              :options="photoOptions"
+                              :disabled="!canEditAnswers"
+                            />
+                          </td>
+                          <td>
+                            <CustomSelect
+                              :id="'player-edit-meal-' + idx"
+                              v-model="editingPlayer.meal"
+                              size="sm"
+                              class="detail-player-select-wrap"
+                              :options="mealOptions"
+                              :disabled="!canEditAnswers"
+                            />
+                          </td>
+                          <td class="detail-players-actions-cell">
+                            <div class="detail-player-actions">
+                              <button type="button" class="detail-btn detail-btn-primary" :disabled="!!editingPlayerAgeError" @click="saveEditPlayer"><I18nText k="common.save" /></button>
+                              <button type="button" class="detail-btn" @click="cancelEditPlayer"><I18nText k="common.cancel" /></button>
+                            </div>
+                          </td>
+                        </tr>
+                        <tr
+                          v-else
+                          class="detail-players-row"
+                          :class="{ 'detail-players-row--warn': playerMissingText(p) || playerAgeWarning(p) }"
+                        >
+                          <td>{{ p.firstname || '—' }}</td>
+                          <td>{{ p.name || '—' }}</td>
+                          <td>{{ playerGenderLabel(p) || '—' }}</td>
+                          <td>{{ playerBirthdayLabel(p) || '—' }}</td>
+                          <td>{{ optionLabel(photoOptions, p.photo) }}</td>
+                          <td>{{ optionLabel(mealOptions, p.meal) }}</td>
+                          <td class="detail-players-actions-cell">
+                            <div v-if="canEditPersonRow" class="detail-player-actions">
+                              <button type="button" class="detail-btn detail-btn-ghost" @click="startEditPlayer(idx)" :aria-label="t('detail.edit')"><i class="bi bi-pencil"></i></button>
+                              <button type="button" class="detail-btn detail-btn-ghost" @click="removePlayer(idx)" :aria-label="t('detail.remove')"><i class="bi bi-trash"></i></button>
+                            </div>
+                          </td>
+                        </tr>
+                        <tr v-if="editingPlayerIndex === idx && editingPlayerAgeError" class="detail-players-note">
+                          <td colspan="7">
+                            <p class="detail-message detail-message-error" role="alert">
+                              <i class="bi bi-exclamation-circle" aria-hidden="true"></i>{{ editingPlayerAgeError }}
+                            </p>
+                          </td>
+                        </tr>
+                        <tr v-else-if="editingPlayerIndex !== idx && (playerMissingText(p) || playerAgeWarning(p))" class="detail-players-note">
+                          <td colspan="7">
+                            <p v-if="playerMissingText(p)" class="detail-player-missing">
+                              <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                              {{ playerMissingText(p) }}
+                            </p>
+                            <p v-if="playerAgeWarning(p)" class="detail-player-warning">
+                              <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                              {{ playerAgeWarning(p) }}
+                            </p>
+                          </td>
+                        </tr>
+                      </template>
+                      <tr v-if="isAddingPlayer" class="detail-players-row detail-players-row--edit">
+                        <td>
+                          <input
+                            id="player-new-firstname"
+                            v-model="newPlayer.firstname"
+                            class="detail-player-input"
+                            autocomplete="off"
+                            :aria-label="t('detail.firstname')"
+                          />
+                        </td>
+                        <td>
+                          <input
+                            id="player-new-lastname"
+                            v-model="newPlayer.name"
+                            class="detail-player-input"
+                            autocomplete="off"
+                            :aria-label="t('detail.lastname')"
+                          />
+                        </td>
+                        <td>
+                          <CustomSelect
+                            id="player-new-gender"
+                            v-model="newPlayer.gender"
+                            size="sm"
+                            class="detail-player-select-wrap"
+                            :options="genderOptions"
+                            :placeholder="t('detail.chooseOption')"
+                          />
+                        </td>
+                        <td>
+                          <input
+                            id="player-new-birthday"
+                            v-model="newPlayer.birthdayStr"
+                            type="date"
+                            class="detail-player-input"
+                            :class="{ 'detail-player-input--invalid': newPlayerAgeError }"
+                            :aria-invalid="!!newPlayerAgeError"
+                              :aria-label="t('detail.dateOfBirth')"
+                            />
+                          </td>
+                          <td>
+                            <CustomSelect
+                              id="player-new-photo"
+                              v-model="newPlayer.photo"
+                              size="sm"
+                              class="detail-player-select-wrap"
+                              :options="photoOptions"
+                              :disabled="!canEditAnswers"
+                            />
+                          </td>
+                          <td>
+                            <CustomSelect
+                              id="player-new-meal"
+                              v-model="newPlayer.meal"
+                              size="sm"
+                              class="detail-player-select-wrap"
+                              :options="mealOptions"
+                              :disabled="!canEditAnswers"
+                            />
+                          </td>
+                          <td class="detail-players-actions-cell">
+                            <div class="detail-player-actions">
+                              <button type="button" class="detail-btn detail-btn-primary" :disabled="!!newPlayerAgeError" @click="addPlayer"><I18nText k="detail.add" /></button>
+                            <button type="button" class="detail-btn" @click="cancelAddPlayer"><I18nText k="common.cancel" /></button>
+                          </div>
+                        </td>
+                      </tr>
+                      <tr v-if="isAddingPlayer && newPlayerAgeError" class="detail-players-note">
+                        <td colspan="7">
+                          <p class="detail-message detail-message-error" role="alert">
+                            <i class="bi bi-exclamation-circle" aria-hidden="true"></i>{{ newPlayerAgeError }}
+                          </p>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+                <p v-else class="detail-players-empty"><I18nText k="detail.playersEmpty" /></p>
+                <div v-if="canEditPlayers" class="detail-players-toolbar">
+                  <p v-if="teamMaxPlayers != null && teamAtMaxPlayers && !isAddingPlayer" class="detail-empty-hint">
+                    <I18nText k="detail.playersMaxReached" :values="{ max: teamMaxPlayers }" />
+                  </p>
+                  <button v-else-if="!isAddingPlayer" type="button" class="detail-btn detail-btn-primary" @click="startAddPlayer"><I18nText k="detail.addPlayer" /></button>
+                </div>
+                <div v-if="savingPlayers" class="detail-saving-hint"><I18nText k="dashboard.loading" /></div>
+                <p v-if="playersError" class="detail-message detail-message-error" role="alert">
+                  <i class="bi bi-exclamation-circle" aria-hidden="true"></i>{{ playersError }}
+                </p>
+              </div>
+            </section>
+          </div>
+
+          <div v-else-if="activeTab === 'event'" key="event" class="detail-tab-panel" role="tabpanel">
+            <section class="detail-section detail-section-event">
+              <h3 class="detail-section-title"><I18nText k="teamDetail.event" /></h3>
+              <p v-if="registeredEventLabel" class="detail-event-current">{{ registeredEventLabel }}</p>
+              <EventScheduleLink v-if="registeredEventLabel" :event="team.event" />
+              <p v-if="!registeredEventLabel" class="detail-hint">
+                <I18nText k="teamDetail.noEventRegistered" />
+              </p>
+            </section>
+
+            <section v-if="eventQuestionForms.length" id="event-fragen" class="detail-section detail-section-wide">
+              <h3 class="detail-section-title">{{ t('detail.sectionEventQuestions') }}</h3>
+              <p class="detail-hint">{{ t('detail.eventQuestionsHint') }}</p>
+              <EventQuestionsFields
+                v-for="(form, index) in eventQuestionForms"
+                :key="form.team?.id || index"
+                :slug="eventQuestionSlug"
+                :email="getUserProfile()?.email || ''"
+                :form="form"
+                @saved="onEventQuestionSaved(index, $event)"
+              />
+            </section>
+          </div>
+
+          <div v-else key="billing" class="detail-tab-panel" role="tabpanel">
+            <div class="detail-overview">
+              <section class="detail-section">
+                <h3 class="detail-section-title">{{ t('teamDetail.sectionOrganisation') }}</h3>
+                <dl class="detail-meta">
+                  <dt><I18nText k="detail.ort" /></dt>
+                  <dd>
+                    <template v-if="team.ort">{{ team.ort }}</template>
+                    <I18nText v-else k="detail.noData" />
+                  </dd>
+                  <dt><I18nText k="detail.institution" /></dt>
+                  <dd>
+                    <template v-if="team.institution">{{ team.institution }}</template>
+                    <I18nText v-else k="detail.noData" />
+                  </dd>
+                </dl>
+              </section>
+
+              <section id="detail-addresses" class="detail-section detail-section-addresses">
+                <h3 class="detail-section-title"><I18nText k="wizard.stepAddresses" /></h3>
+                <p class="detail-address-label"><I18nText k="detail.billingAddress" /></p>
+                <p class="detail-address">
+                  <template
+                    v-if="team.overview && team.overview.billing_address && formatAddress(team.overview.billing_address)"
+                  >
+                    {{ formatAddress(team.overview.billing_address) }}
+                  </template>
+                  <I18nText v-else k="detail.noData" />
+                </p>
+                <p class="detail-address-label"><I18nText k="detail.deliveryAddress" /></p>
+                <p v-if="cardHasDeliveryAddress(team)" class="detail-address">
+                  {{ formatAddress(team.overview.delivery_address) }}
+                </p>
+                <DetailDeliveryAddressForm
+                  v-else-if="!cancelled"
+                  tekla-type="teams"
+                  :tekla-id="team.id"
+                  :minor-locked="isMinorCoach"
+                  @saved="onDeliveryAddressSaved"
+                />
+                <p v-else class="detail-address"><I18nText k="detail.noData" /></p>
+              </section>
+            </div>
+          </div>
+        </Transition>
+      </div>
 
       <Teleport to="body">
         <div
@@ -1128,6 +1334,69 @@ watch(
 <style scoped>
 .detail-view {
   max-width: 42rem;
+}
+/* ---- Tabs ---- */
+.detail-tabs-anchor {
+  height: 1px;
+  margin-bottom: -1px;
+}
+.detail-tabs-bar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  justify-content: center;
+  margin: 0.25rem 0 0.75rem;
+  padding: 0.35rem 0;
+  transition: padding 0.2s ease-out;
+}
+.detail-tabs-bar--stuck {
+  padding-top: 0.5rem;
+}
+.detail-tab-panels {
+  /* Clip the slide-in without making a scroll container (keeps sticky children working). */
+  overflow-x: clip;
+}
+.detail-tab-panel {
+  /* Short tabs still fill the view, so the stuck bar does not jump when switching. */
+  min-height: 70vh;
+}
+.detail-tab-panel > .detail-section:first-child,
+.detail-tab-panel > .detail-overview:first-child > .detail-section:first-child {
+  border-top: none;
+  padding-top: 0.25rem;
+}
+.detail-tab-forward-enter-active,
+.detail-tab-back-enter-active {
+  transition:
+    opacity 0.2s ease-out,
+    transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.detail-tab-forward-enter-from {
+  opacity: 0;
+  transform: translateX(1.25rem);
+}
+.detail-tab-back-enter-from {
+  opacity: 0;
+  transform: translateX(-1.25rem);
+}
+/* The old panel goes at once; only the new one animates in. */
+.detail-tab-forward-leave-active,
+.detail-tab-back-leave-active {
+  display: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .detail-tab-forward-enter-active,
+  .detail-tab-back-enter-active {
+    transition: opacity 0.12s ease-out;
+  }
+  .detail-tab-forward-enter-from,
+  .detail-tab-back-enter-from {
+    transform: none;
+  }
+  .detail-tabs-bar {
+    transition: none;
+  }
 }
 .detail-overview {
   display: grid;

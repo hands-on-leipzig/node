@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getTeamDocumentBlobUrl, getClassDocumentBlobUrl, getGroupDocumentBlobUrl } from '@/services/draht'
 import PdfViewerModal from '@/components/PdfViewerModal.vue'
@@ -37,7 +37,7 @@ const props = defineProps({
   teamDataNotes: { type: Array, default: () => [] },
 })
 
-const emit = defineEmits(['versandaufschub-save', 'shipment-date-save'])
+const emit = defineEmits(['versandaufschub-save', 'shipment-date-save', 'navigate'])
 
 const { t } = useI18n()
 
@@ -336,7 +336,15 @@ function datePickerOpen(factor) {
 
 function onFactorAction(factor) {
   if (factor.action === 'scroll-address') {
-    document.getElementById('detail-addresses')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    // Pages with tabs open the address tab first; the section exists after the next render.
+    emit('navigate', 'address')
+    nextTick(() => {
+      document.getElementById('detail-addresses')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    })
+    return
+  }
+  if (factor.action === 'open-team') {
+    emit('navigate', 'team')
     return
   }
   if (factor.action === 'open-invoice') {
@@ -418,7 +426,7 @@ function onFactorAction(factor) {
                       @click="onFactorAction(factor)"
                     >
                       <I18nText
-                        :k="factor.action === 'scroll-address' ? 'detail.factorActionAdd' : 'detail.factorActionOpen'"
+                        :k="factor.action === 'scroll-address' || factor.action === 'open-team' ? 'detail.factorActionAdd' : 'detail.factorActionOpen'"
                       />
                     </button>
                   </div>

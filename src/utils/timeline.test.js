@@ -150,6 +150,7 @@ describe('buildStatusLanes', () => {
     assert.equal(participants.factors[0].id, 'teamdata')
     assert.equal(participants.factors[0].done, false)
     assert.deepEqual(participants.factors[0].hints, ['Bei Lea fehlt: Geschlecht.'])
+    assert.equal(participants.factors[0].action, 'open-team')
     assert.equal(lanes.find((l) => l.id === 'registration').status, 'closed')
   })
 

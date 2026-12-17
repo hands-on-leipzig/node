@@ -384,7 +384,7 @@ export default {
         "sectionStatus": "Status",
         "sectionBilling": "Rechnung und Lieferung",
         "sectionEventQuestions": "Angaben zum Event",
-        "eventQuestionsHint": "Fragen des Regionalpartners für das ganze Team. Fotoerlaubnis und Essen stehen bei jeder Person.",
+        "eventQuestionsHint": "Fragen des Regionalpartners, eine Antwort für das ganze Team. Fotoerlaubnis und Essen gibst du im Tab „Team“ für jede Person an.",
         "answersDeadline": "Die Frist für die übrigen Angaben ist der {date}.",
         "answersDeadlineSame": "Die Frist für die übrigen Angaben ist der {date}.",
         "photoConsent": "Fotoerlaubnis",
@@ -437,6 +437,14 @@ export default {
         "minorCoachAddressHint": "Minderjährige Coaches können keine Adressen anlegen oder ändern. Teamdaten wie TN-Namen kannst du weiterhin bearbeiten."
     },
     "teamDetail": {
+        "tabsLabel": "Bereiche des Teams",
+        "tabStatus": "Status",
+        "tabTeam": "Team",
+        "tabEvent": "Event",
+        "tabBilling": "Rechnung & Versand",
+        "tabAttention": "Hier ist noch etwas offen",
+        "sectionCoaches": "Coaches",
+        "sectionOrganisation": "Schule / Einrichtung",
         "event": "Veranstaltung",
         "noEventRegistered": "Dieses Team ist noch für keine Veranstaltung angemeldet. Du kannst unten eine Anmeldung vornehmen.",
         "registerForEvent": "Zum Event anmelden",

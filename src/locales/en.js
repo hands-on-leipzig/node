@@ -384,7 +384,7 @@ export default {
         "sectionStatus": "Status",
         "sectionBilling": "Invoice and delivery",
         "sectionEventQuestions": "Event details",
-        "eventQuestionsHint": "Regional-partner questions for the whole team. Photo consent and meals are entered for each person.",
+        "eventQuestionsHint": "Questions from the regional partner, one answer for the whole team. Photo consent and meals are entered per person in the “Team” tab.",
         "answersDeadline": "The deadline for the other details is {date}.",
         "answersDeadlineSame": "The deadline for the other details is {date}.",
         "photoConsent": "Photo consent",
@@ -437,6 +437,14 @@ export default {
         "minorCoachAddressHint": "Underage coaches cannot create or change addresses. You can still edit team data such as participant names."
     },
     "teamDetail": {
+        "tabsLabel": "Team sections",
+        "tabStatus": "Status",
+        "tabTeam": "Team",
+        "tabEvent": "Event",
+        "tabBilling": "Invoice & shipping",
+        "tabAttention": "Something is still open here",
+        "sectionCoaches": "Coaches",
+        "sectionOrganisation": "School / institution",
         "event": "Event",
         "noEventRegistered": "This team is not registered for an event yet. You can enroll below.",
         "registerForEvent": "Register for event",
