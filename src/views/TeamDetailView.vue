@@ -1264,6 +1264,8 @@ watch(
                 :slug="eventQuestionSlug"
                 :email="getUserProfile()?.email || ''"
                 :form="form"
+                :show-team="eventQuestionForms.length > 1"
+                :disabled="!canEditAnswers"
                 @saved="onEventQuestionSaved(index, $event)"
               />
             </section>

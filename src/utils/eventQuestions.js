@@ -39,3 +39,20 @@ export function formHasOpenQuestions(form, answers = form?.custom || {}, meals =
 export function formHasQuestions(form) {
   return formAsksMeal(form) || customQuestionColumns(form).length > 0
 }
+
+/** How many questions still need an answer; Essen counts as one question. */
+export function openQuestionCount(form, answers = form?.custom || {}, meals = form?.meals || {}) {
+  const custom = customQuestionColumns(form).filter((field) => questionOpen(field, answers[field.field_key])).length
+  return custom + (mealOpen(form, meals) ? 1 : 0)
+}
+
+/** Answers or meal counts differ from what is saved in FLOW. */
+export function answersChanged(form, answers = {}, meals = {}) {
+  const same = (a, b) => (a ?? null) === (b ?? null)
+  const savedAnswers = form?.custom || {}
+  const savedMeals = form?.meals || {}
+  const customKeys = customQuestionColumns(form).map((field) => field.field_key)
+  if (customKeys.some((key) => !same(answers[key], savedAnswers[key]))) return true
+  const mealKeys = new Set([...Object.keys(savedMeals), ...Object.keys(meals)])
+  return [...mealKeys].some((key) => (Number(meals[key]) || 0) !== (Number(savedMeals[key]) || 0))
+}
