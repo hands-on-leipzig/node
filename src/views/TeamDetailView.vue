@@ -26,9 +26,11 @@ import {
 import { describeTeamDataGaps, playerFieldGaps } from '@/utils/teamDataGaps'
 import EventQuestionsFields from '@/components/EventQuestionsFields.vue'
 import PageTabs from '@hands-on/glass/page-tabs'
-import { formHasOpenQuestions } from '@/utils/eventQuestions'
+import PhotoConsentField from '@/components/PhotoConsentField.vue'
+import { formHasOpenQuestions, formHasQuestions } from '@/utils/eventQuestions'
+import { coachConsentKey, consentPersonsByKey, playerConsentKey } from '@/utils/photoConsent'
 import { getUserProfile } from '@/auth/keycloak'
-import { loadCoachEventForms } from '@/services/flowPublicForm'
+import { loadCoachEventForms, savePhotoConsents } from '@/services/flowPublicForm'
 
 const route = useRoute()
 const router = useRouter()
@@ -40,6 +42,8 @@ const error = ref(null)
 // Local copy of players for add/edit; null = use team.players
 const editingPlayers = ref([])
 const editingPlayerIndex = ref(-1)
+// photo / meal are old per-person answers in DRAHT; they are passed through untouched until
+// DRAHT drops them. Fotoerlaubnis lives in FLOW now, Essen is a team question.
 function blankPlayerForm() {
   return { firstname: '', name: '', gender: '', birthdayStr: '', photo: '', meal: '' }
 }
@@ -88,7 +92,8 @@ const hasTeamDataConfirmation = computed(() => !!team.value && Object.prototype.
 const canEditPlayers = computed(() => !cancelled.value && !teamDataLocked.value)
 const answersLocked = computed(() => !!team.value?.answersLocked)
 const canEditAnswers = computed(() => !cancelled.value && !answersLocked.value)
-const canEditPersonRow = computed(() => canEditPlayers.value || canEditAnswers.value)
+// Photo consent and meals are no longer edited in the row; only names, gender and birthday.
+const canEditPersonRow = canEditPlayers
 const answersDeadlineLabel = computed(() => {
   const date = team.value?.answersDeadline
   if (!date) return ''
@@ -154,21 +159,6 @@ const genderOptions = computed(() => [
   { value: 'F', label: t('detail.genderF') },
   { value: 'D', label: t('detail.genderD') },
 ])
-const photoOptions = [
-  { value: '', label: 'Offen' },
-  { value: 'yes', label: 'Ja' },
-  { value: 'no', label: 'Nein' },
-]
-const mealOptions = [
-  { value: '', label: 'Offen' },
-  { value: 'standard', label: 'Standard' },
-  { value: 'vegetarisch', label: 'Vegetarisch' },
-  { value: 'vegan', label: 'Vegan' },
-  { value: 'keine', label: 'Keine' },
-]
-function optionLabel(options, value) {
-  return options.find((option) => option.value === value)?.label || 'Offen'
-}
 
 function statusLabel(obj) {
   if (!obj || typeof obj !== 'object') return ''
@@ -410,6 +400,8 @@ async function persistPlayers() {
     const res = await updateTeamPlayers(id.value, { players: payload })
     team.value = res.data
     editingPlayers.value = []
+    // FLOW reads the roster from DRAHT; reload so new or renamed people get their Fotoerlaubnis.
+    void loadEventQuestions()
   } catch (e) {
     editingPlayers.value = []
     playersError.value = apiErrorCode(e) === 'team_data_locked'
@@ -570,14 +562,20 @@ const eventQuestionForms = ref([])
 const eventQuestionSlug = ref('')
 
 async function loadEventQuestions() {
-  eventQuestionForms.value = []
-  eventQuestionSlug.value = ''
   const drahtEventId = team.value?.event?.id
   const email = getUserProfile()?.email
-  if (!drahtEventId || !email || cancelled.value) return
+  if (!drahtEventId || !email || cancelled.value) {
+    eventQuestionForms.value = []
+    eventQuestionSlug.value = ''
+    return
+  }
   try {
     const data = await loadCoachEventForms(drahtEventId)
-    if (!data?.enabled || !Array.isArray(data.forms)) return
+    if (!data?.enabled || !Array.isArray(data.forms)) {
+      eventQuestionForms.value = []
+      eventQuestionSlug.value = ''
+      return
+    }
     const ref = String(team.value?.ref ?? '')
     const forms = data.forms.filter((form) => ref === '' || String(form?.team?.team_number_hot ?? '') === ref)
     eventQuestionSlug.value = data.slug || ''
@@ -589,6 +587,87 @@ async function loadEventQuestions() {
 
 function onEventQuestionSaved(index, next) {
   eventQuestionForms.value = eventQuestionForms.value.map((form, i) => (i === index ? next : form))
+}
+
+const hasEventQuestions = computed(() => eventQuestionForms.value.some((form) => formHasQuestions(form)))
+
+/* ---- Fotoerlaubnis per person, kept in FLOW (only when the event collects team data in JOIN) ---- */
+
+/** The FLOW form of exactly this team; other teams of the coach must not lend their people. */
+const consentForm = computed(() => {
+  const forms = eventQuestionForms.value
+  const ref = String(team.value?.ref ?? '')
+  if (ref !== '') return forms.find((form) => String(form?.team?.team_number_hot ?? '') === ref) || null
+  return forms.length === 1 ? forms[0] : null
+})
+const consentPersons = computed(() => consentPersonsByKey(consentForm.value ? [consentForm.value] : []))
+const collectsConsent = computed(() => consentPersons.value.size > 0)
+const consentSavingKey = ref('')
+const consentError = ref('')
+
+function consentKnown(key) {
+  return consentPersons.value.has(key)
+}
+
+function consentFor(key) {
+  return consentPersons.value.get(key)?.photo_consent ?? null
+}
+
+function personName(person) {
+  if (!person) return ''
+  return person.name && !person.lastname && !person.firstname
+    ? person.name
+    : [person.firstname, person.lastname ?? person.name].filter(Boolean).join(' ')
+}
+
+/** Coach, co-coaches (linked and added by hand) with the key FLOW knows them by. */
+const coachRows = computed(() => {
+  const rows = []
+  const coach = team.value?.coach
+  if (coach) {
+    rows.push({ role: 'coach', label: coach.name || personName(coach), email: coach.email || '', key: coachConsentKey(coach) })
+  }
+  for (const c of team.value?.co_coaches || []) {
+    rows.push({ role: 'co_coach', label: c.name || personName(c), email: c.email || '', key: coachConsentKey(c) })
+  }
+  for (const c of team.value?.manual_co_coaches || []) {
+    rows.push({ role: 'co_coach', label: personName(c), email: '', key: coachConsentKey(c) })
+  }
+  // FLOW may know a coach JOIN does not list (e.g. an e-mail that changed since); show it too.
+  const listed = new Set(rows.map((row) => row.key))
+  for (const person of consentPersons.value.values()) {
+    if (person.kind === 'coach' && !listed.has(person.key)) {
+      rows.push({ role: person.role === 'coach' ? 'coach' : 'co_coach', label: person.label, email: '', key: person.key })
+    }
+  }
+  return rows
+})
+const hasCoCoaches = computed(() => coachRows.value.some((row) => row.role === 'co_coach'))
+
+const playerColumnCount = computed(() => (collectsConsent.value ? 6 : 5))
+
+async function setPhotoConsent(key, status) {
+  const person = consentPersons.value.get(key)
+  if (!person || !eventQuestionSlug.value || consentSavingKey.value) return
+  consentSavingKey.value = key
+  consentError.value = ''
+  try {
+    const next = await savePhotoConsents(
+      eventQuestionSlug.value,
+      getUserProfile()?.email || '',
+      person.teamFormId,
+      [{ key, status }],
+    )
+    if (next) {
+      eventQuestionForms.value = eventQuestionForms.value.map((form) =>
+        form?.team?.id === next?.team?.id ? next : form,
+      )
+    }
+  } catch (e) {
+    consentError.value = e?.response?.data?.error || t('detail.photoConsentSaveFailed')
+  } finally {
+    consentSavingKey.value = ''
+  }
 }
 
 const registeredEventLabel = computed(() => {
@@ -610,14 +689,14 @@ const activeTab = computed(() => {
   return LEGACY_HASH_TAB[route.hash] || 'status'
 })
 
-/** Photo consent or meal still open for a team member the coach can still answer for. */
-const playersAnswersOpen = computed(() =>
+/** Someone of the team (team member or coach) has no Fotoerlaubnis answer yet. */
+const photoConsentOpen = computed(() =>
   canEditAnswers.value
-  && displayedPlayers.value.some((p) => !(p.photo === 'yes' || p.photo === 'no') || !p.meal),
+  && [...consentPersons.value.values()].some((person) => !person.photo_consent),
 )
 const teamTabAttention = computed(() =>
   !cancelled.value
-  && ((!teamDataLocked.value && teamDataNotes.value.length > 0) || playersAnswersOpen.value),
+  && ((!teamDataLocked.value && teamDataNotes.value.length > 0) || photoConsentOpen.value),
 )
 const eventTabAttention = computed(() =>
   canEditAnswers.value && eventQuestionForms.value.some((form) => formHasOpenQuestions(form)),
@@ -872,14 +951,27 @@ watch(
               <dl class="detail-meta">
                 <dt><I18nText k="detail.coach" /></dt>
                 <dd>
-                  <template v-if="team.coach">
-                    <template
-                      v-if="team.coach.name || [team.coach.firstname, team.coach.lastname].filter(Boolean).join(' ')"
+                  <template v-if="coachRows.some((row) => row.role === 'coach')">
+                    <div
+                      v-for="(row, i) in coachRows.filter((r) => r.role === 'coach')"
+                      :key="'coach-' + i"
+                      class="detail-coach-row"
                     >
-                      {{ team.coach.name || [team.coach.firstname, team.coach.lastname].filter(Boolean).join(' ') }}
-                    </template>
-                    <I18nText v-else k="detail.noData" />
-                    <span v-if="team.coach.email" class="detail-meta-extra">{{ team.coach.email }}</span>
+                      <span class="detail-coach-name">
+                        <template v-if="row.label">{{ row.label }}</template>
+                        <I18nText v-else k="detail.noData" />
+                        <span v-if="row.email" class="detail-meta-extra">{{ row.email }}</span>
+                      </span>
+                      <PhotoConsentField
+                        v-if="collectsConsent && consentKnown(row.key)"
+                        :id="'consent-coach-' + i"
+                        :label="row.label"
+                        :consent="consentFor(row.key)"
+                        :disabled="!canEditAnswers"
+                        :saving="consentSavingKey === row.key"
+                        @change="setPhotoConsent(row.key, $event)"
+                      />
+                    </div>
                   </template>
                   <template v-else><I18nText k="detail.noData" /></template>
                 </dd>
@@ -891,12 +983,27 @@ watch(
                       <I18nText k="teamDetail.coCoachFocusDismiss" />
                     </button>
                   </div>
-                  <p v-if="!(team.co_coaches && team.co_coaches.length)" class="detail-coaches-empty">
+                  <p v-if="!hasCoCoaches" class="detail-coaches-empty">
                     <I18nText k="detail.coCoachesEmpty" />
                   </p>
-                  <p v-else class="detail-coaches">
-                    <span v-for="(c, i) in team.co_coaches" :key="'c-' + i">{{ c.name || [c.firstname, c.lastname].filter(Boolean).join(' ') }}{{ c.email ? ' (' + c.email + ')' : '' }}</span>
-                  </p>
+                  <div v-else class="detail-coaches">
+                    <div
+                      v-for="(row, i) in coachRows.filter((r) => r.role === 'co_coach')"
+                      :key="'c-' + i"
+                      class="detail-coach-row"
+                    >
+                      <span class="detail-coach-name">{{ row.label }}{{ row.email ? ' (' + row.email + ')' : '' }}</span>
+                      <PhotoConsentField
+                        v-if="collectsConsent && consentKnown(row.key)"
+                        :id="'consent-co-coach-' + i"
+                        :label="row.label"
+                        :consent="consentFor(row.key)"
+                        :disabled="!canEditAnswers"
+                        :saving="consentSavingKey === row.key"
+                        @change="setPhotoConsent(row.key, $event)"
+                      />
+                    </div>
+                  </div>
                   <button
                     v-if="!cancelled"
                     type="button"
@@ -948,6 +1055,10 @@ watch(
                   <template #min>{{ playerAgeRule.minAge }}</template>
                   <template #max>{{ playerAgeRule.maxAge }}</template>
                 </i18n-t>
+                <p v-if="collectsConsent && !cancelled" class="detail-hint">{{ t('detail.photoConsentHint') }}</p>
+                <p v-if="consentError" class="detail-message detail-message-error" role="alert">
+                  <i class="bi bi-exclamation-circle" aria-hidden="true"></i>{{ consentError }}
+                </p>
                 <div v-if="displayedPlayers.length || isAddingPlayer" class="detail-players-wrap">
                   <table class="detail-players-table">
                     <thead>
@@ -956,8 +1067,7 @@ watch(
                         <th scope="col"><I18nText k="detail.lastname" /></th>
                         <th scope="col"><I18nText k="detail.gender" /></th>
                         <th scope="col"><I18nText k="detail.dateOfBirth" /></th>
-                        <th scope="col"><I18nText k="detail.photoConsent" /></th>
-                        <th scope="col"><I18nText k="detail.meal" /></th>
+                        <th v-if="collectsConsent" scope="col"><I18nText k="detail.photoConsent" /></th>
                         <th scope="col" class="detail-players-actions-col">
                           <span class="detail-sr"><I18nText k="detail.edit" /></span>
                         </th>
@@ -1006,26 +1116,7 @@ watch(
                               :disabled="!canEditPlayers"
                             />
                           </td>
-                          <td>
-                            <CustomSelect
-                              :id="'player-edit-photo-' + idx"
-                              v-model="editingPlayer.photo"
-                              size="sm"
-                              class="detail-player-select-wrap"
-                              :options="photoOptions"
-                              :disabled="!canEditAnswers"
-                            />
-                          </td>
-                          <td>
-                            <CustomSelect
-                              :id="'player-edit-meal-' + idx"
-                              v-model="editingPlayer.meal"
-                              size="sm"
-                              class="detail-player-select-wrap"
-                              :options="mealOptions"
-                              :disabled="!canEditAnswers"
-                            />
-                          </td>
+                          <td v-if="collectsConsent" class="detail-players-muted">{{ t('detail.photoConsentNewRow') }}</td>
                           <td class="detail-players-actions-cell">
                             <div class="detail-player-actions">
                               <button type="button" class="detail-btn detail-btn-primary" :disabled="!!editingPlayerAgeError" @click="saveEditPlayer"><I18nText k="common.save" /></button>
@@ -1042,8 +1133,18 @@ watch(
                           <td>{{ p.name || '—' }}</td>
                           <td>{{ playerGenderLabel(p) || '—' }}</td>
                           <td>{{ playerBirthdayLabel(p) || '—' }}</td>
-                          <td>{{ optionLabel(photoOptions, p.photo) }}</td>
-                          <td>{{ optionLabel(mealOptions, p.meal) }}</td>
+                          <td v-if="collectsConsent">
+                            <PhotoConsentField
+                              v-if="consentKnown(playerConsentKey(p))"
+                              :id="'consent-player-' + idx"
+                              :label="[p.firstname, p.name].filter(Boolean).join(' ')"
+                              :consent="consentFor(playerConsentKey(p))"
+                              :disabled="!canEditAnswers"
+                              :saving="consentSavingKey === playerConsentKey(p)"
+                              @change="setPhotoConsent(playerConsentKey(p), $event)"
+                            />
+                            <span v-else class="detail-players-muted">{{ t('detail.photoConsentNewRow') }}</span>
+                          </td>
                           <td class="detail-players-actions-cell">
                             <div v-if="canEditPersonRow" class="detail-player-actions">
                               <button type="button" class="detail-btn detail-btn-ghost" @click="startEditPlayer(idx)" :aria-label="t('detail.edit')"><i class="bi bi-pencil"></i></button>
@@ -1052,14 +1153,14 @@ watch(
                           </td>
                         </tr>
                         <tr v-if="editingPlayerIndex === idx && editingPlayerAgeError" class="detail-players-note">
-                          <td colspan="7">
+                          <td :colspan="playerColumnCount">
                             <p class="detail-message detail-message-error" role="alert">
                               <i class="bi bi-exclamation-circle" aria-hidden="true"></i>{{ editingPlayerAgeError }}
                             </p>
                           </td>
                         </tr>
                         <tr v-else-if="editingPlayerIndex !== idx && (playerMissingText(p) || playerAgeWarning(p))" class="detail-players-note">
-                          <td colspan="7">
+                          <td :colspan="playerColumnCount">
                             <p v-if="playerMissingText(p)" class="detail-player-missing">
                               <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
                               {{ playerMissingText(p) }}
@@ -1111,26 +1212,7 @@ watch(
                               :aria-label="t('detail.dateOfBirth')"
                             />
                           </td>
-                          <td>
-                            <CustomSelect
-                              id="player-new-photo"
-                              v-model="newPlayer.photo"
-                              size="sm"
-                              class="detail-player-select-wrap"
-                              :options="photoOptions"
-                              :disabled="!canEditAnswers"
-                            />
-                          </td>
-                          <td>
-                            <CustomSelect
-                              id="player-new-meal"
-                              v-model="newPlayer.meal"
-                              size="sm"
-                              class="detail-player-select-wrap"
-                              :options="mealOptions"
-                              :disabled="!canEditAnswers"
-                            />
-                          </td>
+                          <td v-if="collectsConsent" class="detail-players-muted">{{ t('detail.photoConsentNewRow') }}</td>
                           <td class="detail-players-actions-cell">
                             <div class="detail-player-actions">
                               <button type="button" class="detail-btn detail-btn-primary" :disabled="!!newPlayerAgeError" @click="addPlayer"><I18nText k="detail.add" /></button>
@@ -1139,7 +1221,7 @@ watch(
                         </td>
                       </tr>
                       <tr v-if="isAddingPlayer && newPlayerAgeError" class="detail-players-note">
-                        <td colspan="7">
+                        <td :colspan="playerColumnCount">
                           <p class="detail-message detail-message-error" role="alert">
                             <i class="bi bi-exclamation-circle" aria-hidden="true"></i>{{ newPlayerAgeError }}
                           </p>
@@ -1173,7 +1255,7 @@ watch(
               </p>
             </section>
 
-            <section v-if="eventQuestionForms.length" id="event-fragen" class="detail-section detail-section-wide">
+            <section v-if="hasEventQuestions" id="event-fragen" class="detail-section detail-section-wide">
               <h3 class="detail-section-title">{{ t('detail.sectionEventQuestions') }}</h3>
               <p class="detail-hint">{{ t('detail.eventQuestionsHint') }}</p>
               <EventQuestionsFields
@@ -1736,12 +1818,33 @@ html[data-theme='dark'] .detail-player-input {
   gap: 0.4rem;
 }
 .detail-coaches {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
   font-size: var(--text-base);
   color: var(--color-text);
   margin: 0;
+  width: 100%;
 }
-.detail-coaches span + span::before {
-  content: ' · ';
+.detail-coach-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem 0.75rem;
+  width: 100%;
+}
+.detail-coach-row + .detail-coach-row {
+  padding-top: 0.35rem;
+  border-top: 1px solid var(--color-border, rgba(0, 0, 0, 0.08));
+}
+.detail-coach-name {
+  display: inline-flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.detail-players-muted {
+  font-size: var(--text-sm);
   color: var(--color-text-muted);
 }
 .detail-hint {

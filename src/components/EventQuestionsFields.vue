@@ -2,7 +2,15 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { saveTeamForm } from '@/services/flowPublicForm'
-import { customQuestionColumns, formHasOpenQuestions, questionKind } from '@/utils/eventQuestions'
+import {
+  customQuestionColumns,
+  formAsksMeal,
+  formHasOpenQuestions,
+  formHasQuestions,
+  mealOpen,
+  mealSum,
+  questionKind,
+} from '@/utils/eventQuestions'
 
 const props = defineProps({
   slug: { type: String, required: true },
@@ -15,6 +23,7 @@ const props = defineProps({
 const emit = defineEmits(['saved'])
 const { t } = useI18n()
 
+const meals = ref({})
 const custom = ref({})
 const saving = ref(false)
 const error = ref('')
@@ -22,20 +31,31 @@ const saved = ref(false)
 
 const customColumns = computed(() => customQuestionColumns(props.form))
 const fieldKind = questionKind
-const answersOpen = computed(() => formHasOpenQuestions(props.form, custom.value))
+const answersOpen = computed(() => formHasOpenQuestions(props.form, custom.value, meals.value))
+const hasMeal = computed(() => formAsksMeal(props.form))
+const hasQuestions = computed(() => formHasQuestions(props.form))
+const peopleCount = computed(() => props.form?.team?.people_count ?? null)
+const mealTotal = computed(() => mealSum(meals.value))
+const mealMismatch = computed(() => mealOpen(props.form, meals.value))
 
 watch(() => props.form, (form) => {
+  meals.value = { ...(form?.meals || {}) }
   custom.value = { ...(form?.custom || {}) }
   saved.value = false
   error.value = ''
 }, { immediate: true })
+
+function setMeal(key, raw) {
+  const n = Number.parseInt(raw, 10)
+  meals.value = { ...meals.value, [key]: Number.isFinite(n) && n >= 0 ? n : 0 }
+}
 
 function setCustom(key, value) {
   custom.value = { ...custom.value, [key]: value }
 }
 
 async function submit() {
-  if (saving.value || !props.form?.team?.id) return
+  if (saving.value || mealMismatch.value || !props.form?.team?.id) return
   saving.value = true
   error.value = ''
   saved.value = false
@@ -44,7 +64,7 @@ async function submit() {
       props.slug,
       props.email,
       props.form.team.id,
-      undefined,
+      hasMeal.value ? meals.value : undefined,
       custom.value,
       props.formToken,
     )
@@ -59,7 +79,7 @@ async function submit() {
 </script>
 
 <template>
-  <form v-if="customColumns.length" class="event-questions" @submit.prevent="submit">
+  <form v-if="hasQuestions" class="event-questions" @submit.prevent="submit">
     <p v-if="form.team?.name" class="event-questions-team">
       {{ form.team.name }}
       <span v-if="form.team.team_number_hot != null">({{ form.team.team_number_hot }})</span>
@@ -67,6 +87,23 @@ async function submit() {
     <p class="event-questions-status" :class="{ 'event-questions-status--open': answersOpen }">
       {{ answersOpen ? t('detail.eventQuestionsOpen') : t('detail.eventQuestionsFilled') }}
     </p>
+    <fieldset v-if="hasMeal" class="event-questions-meals">
+      <legend>{{ t('detail.eventQuestionsMealLegend') }}</legend>
+      <label v-for="option in form.meal_options || []" :key="option.value" class="event-questions-meal">
+        <span>{{ option.label }}</span>
+        <input
+          type="number"
+          min="0"
+          inputmode="numeric"
+          class="detail-player-input"
+          :value="meals[option.value] ?? 0"
+          @input="setMeal(option.value, $event.target.value)"
+        >
+      </label>
+      <p class="event-questions-note" :class="{ 'event-questions-error': mealMismatch }">
+        {{ t('detail.eventQuestionsMealSum', { sum: mealTotal, people: peopleCount ?? '—' }) }}
+      </p>
+    </fieldset>
     <label v-for="field in customColumns" :key="field.field_key" class="event-questions-field">
       <span>{{ field.label }}</span>
       <input
@@ -94,7 +131,7 @@ async function submit() {
     <p v-if="error" class="event-questions-error">{{ error }}</p>
     <p v-else-if="saved" class="event-questions-note">{{ t('detail.eventQuestionsSaved') }}</p>
     <div class="event-questions-actions">
-      <button type="submit" class="detail-btn detail-btn-primary" :disabled="saving">
+      <button type="submit" class="detail-btn detail-btn-primary" :disabled="saving || mealMismatch">
         {{ saving ? t('detail.eventQuestionsSaving') : t('detail.eventQuestionsSave') }}
       </button>
       <RouterLink v-if="participantHref" class="detail-btn detail-btn-ghost" :to="participantHref">
@@ -130,6 +167,16 @@ async function submit() {
 }
 .event-questions-error {
   color: var(--color-danger, #c0392b);
+}
+.event-questions-meals {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.event-questions-meals legend {
+  margin-bottom: 0.35rem;
+  padding: 0;
+  font-weight: 600;
 }
 .event-questions-meals,
 .event-questions-field {
