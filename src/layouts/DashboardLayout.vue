@@ -37,6 +37,7 @@ import AppShell from '@hands-on/glass/app-shell'
 import SidebarFooter from '@hands-on/glass/sidebar-footer'
 import SidebarNavItem from '@hands-on/glass/sidebar-nav-item'
 import JoinAppSwitch from '@/components/JoinAppSwitch.vue'
+import { anyTeamNeedsAttention, refreshTeamAttention, teamNeedsAttention } from '@/composables/useTeamAttention'
 
 const route = useRoute()
 const router = useRouter()
@@ -192,6 +193,7 @@ async function loadSidebarLists(options = {}) {
     classes.value = []
     groups.value = []
     futureGroupTeamIds.value = new Map()
+    void refreshTeamAttention([])
     return
   }
   if (!silent) sidebarLoading.value = true
@@ -203,6 +205,8 @@ async function loadSidebarLists(options = {}) {
       listGroups(),
     ])
     teams.value = teamsRes.status === 'fulfilled' ? parseNodeListPayload(teamsRes.value) : []
+    // Red dots of the teams load in the background; the list shows right away.
+    void refreshTeamAttention(teams.value)
     classes.value = classesRes.status === 'fulfilled' ? parseNodeListPayload(classesRes.value) : []
     if (groupsRes.status === 'fulfilled') {
       groups.value = parseNodeListPayload(groupsRes.value)
@@ -281,7 +285,9 @@ function sidebarTeklaAriaLabel(item, kind) {
   if (kind === 'team') base = t('nav.sidebarOpenTeam', { name: bold })
   else if (kind === 'class') base = t('nav.sidebarOpenClass', { name: bold })
   else base = t('nav.sidebarOpenGroup', { name: bold })
-  return sidebarTeklaCancelled(item) ? `${base} (${t('detail.cancelledBadge')})` : base
+  if (sidebarTeklaCancelled(item)) return `${base} (${t('detail.cancelledBadge')})`
+  if (kind === 'team' && teamNeedsAttention(item?.id)) return `${base} (${t('teamDetail.tabAttention')})`
+  return base
 }
 function goTeam(id) {
   closeSidebar()
@@ -480,6 +486,11 @@ function doLogout() {
 
 const foundersTeams = computed(() => teams.value.filter((t) => !isFutureEnrollmentEntry(t)))
 const futureTeams = computed(() => teams.value.filter((t) => isFutureEnrollmentEntry(t)))
+
+/* Red dot on a team when one of its tabs shows one (same rule as the team page). */
+const foundersAttention = computed(() => anyTeamNeedsAttention(foundersTeams.value.map((team) => team.id)))
+const futureAttention = computed(() => anyTeamNeedsAttention(futureTeams.value.map((team) => team.id)))
+const anyTeamAttention = computed(() => foundersAttention.value || futureAttention.value)
 const hasFoundersEnrollments = computed(() => foundersTeams.value.length > 0 || classes.value.length > 0)
 const hasFutureEnrollments = computed(() => groups.value.length > 0 || futureTeams.value.length > 0)
 
@@ -622,7 +633,10 @@ const { canInstall, promptInstall } = usePwaInstall()
         :aria-label="t('common.menu')"
         @click="toggle"
       >
-        <i class="bi" :class="open ? 'bi-x-lg' : 'bi-list'" aria-hidden="true" />
+        <span class="join-mobile-tab-icon">
+          <i class="bi" :class="open ? 'bi-x-lg' : 'bi-list'" aria-hidden="true" />
+          <span v-if="anyTeamAttention && !open" class="sidebar-attention-dot sidebar-attention-dot--tab" :title="t('teamDetail.tabAttention')"></span>
+        </span>
         <span class="glass-app__mobile-tab-label"><I18nText k="nav.tabMore" /></span>
       </button>
     </template>
@@ -667,6 +681,7 @@ const { canInstall, promptInstall } = usePwaInstall()
               >
                 <i class="bi sidebar-section-toggle-icon" :class="foundersSectionOpen ? 'bi-dash-lg' : 'bi-plus-lg'" aria-hidden="true"></i>
                 <span class="sidebar-section-toggle-label"><I18nText k="nav.sidebarSectionFounders" /></span>
+                <span v-if="!foundersSectionOpen && foundersAttention" class="sidebar-attention-dot sidebar-attention-dot--inline" :title="t('teamDetail.tabAttention')"></span>
               </button>
             <div
               v-show="!hasFoundersEnrollments || foundersSectionOpen"
@@ -691,6 +706,7 @@ const { canInstall, promptInstall } = usePwaInstall()
                     <span class="sidebar-tekla-tile-title">{{ sidebarTeklaBoldLabel(team, 'team') }}</span>
                     <span v-if="sidebarTeklaRefLabel(team)" class="sidebar-tekla-tile-ref">{{ sidebarTeklaRefLabel(team) }}</span>
                   </span>
+                  <span v-if="teamNeedsAttention(team.id)" class="sidebar-attention-dot" aria-hidden="true"></span>
                 </button>
                 <button
                   v-for="cls in classes"
@@ -728,6 +744,7 @@ const { canInstall, promptInstall } = usePwaInstall()
               >
                 <i class="bi sidebar-section-toggle-icon" :class="futureSectionOpen ? 'bi-dash-lg' : 'bi-plus-lg'" aria-hidden="true"></i>
                 <span class="sidebar-section-toggle-label"><I18nText k="nav.sidebarSectionFuture" /></span>
+                <span v-if="!futureSectionOpen && futureAttention" class="sidebar-attention-dot sidebar-attention-dot--inline" :title="t('teamDetail.tabAttention')"></span>
               </button>
               <div v-show="futureSectionOpen" id="sidebar-section-future" class="sidebar-section-entries">
                 <div
@@ -774,6 +791,7 @@ const { canInstall, promptInstall } = usePwaInstall()
                         <span class="sidebar-tekla-tile-title">{{ sidebarTeklaBoldLabel(team, 'team') }}</span>
                         <span v-if="sidebarTeklaRefLabel(team)" class="sidebar-tekla-tile-ref">{{ sidebarTeklaRefLabel(team) }}</span>
                       </span>
+                      <span v-if="teamNeedsAttention(team.id)" class="sidebar-attention-dot" aria-hidden="true"></span>
                     </button>
                   </div>
                 </div>
@@ -795,6 +813,7 @@ const { canInstall, promptInstall } = usePwaInstall()
                     <span class="sidebar-tekla-tile-title">{{ sidebarTeklaBoldLabel(team, 'team') }}</span>
                     <span v-if="sidebarTeklaRefLabel(team)" class="sidebar-tekla-tile-ref">{{ sidebarTeklaRefLabel(team) }}</span>
                   </span>
+                  <span v-if="teamNeedsAttention(team.id)" class="sidebar-attention-dot" aria-hidden="true"></span>
                 </button>
               </div>
             </template>
@@ -979,6 +998,30 @@ const { canInstall, promptInstall } = usePwaInstall()
 </template>
 
 <style scoped>
+/* Same red dot as the tabs of the team page (glass PageTabs). */
+.sidebar-attention-dot {
+  position: absolute;
+  top: 0.45rem;
+  right: 0.45rem;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 999px;
+  background: #ef4444;
+  pointer-events: none;
+}
+.sidebar-attention-dot--inline {
+  position: static;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+.join-mobile-tab-icon {
+  position: relative;
+  display: inline-flex;
+}
+.sidebar-attention-dot--tab {
+  top: -0.1rem;
+  right: -0.3rem;
+}
 /* JOIN-specific sidebar extras on top of @hands-on/glass app shell */
 
 .join-brand-line {
@@ -1113,6 +1156,7 @@ const { canInstall, promptInstall } = usePwaInstall()
   animation: spin 0.8s linear infinite;
 }
 .sidebar-tekla-tile {
+  position: relative;
   display: flex;
   align-items: stretch;
   width: 100%;
