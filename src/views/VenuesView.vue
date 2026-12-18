@@ -21,6 +21,7 @@ import {
 import { fetchPublicVenues } from '@/services/publicVenues'
 import { fetchPublicEventLinks } from '@/services/publicEventLinks'
 import { publicPlanBase, publicPlanUrl } from '@/utils/publicPlan'
+import { flowApiBase } from '@/utils/flowApi'
 import EventScheduleLink from '@/components/EventScheduleLink.vue'
 import GlassBack from '@hands-on/glass/back'
 import logoFll from '@/assets/FIRSTLego_IconVert_RGB.png'
@@ -37,6 +38,8 @@ const error = ref(null)
 const venues = ref([])
 const venuesMeta = ref({})
 const selectedVenue = ref(null)
+/** The detail map places its pin through FLOW. */
+const geocodeUrl = `${flowApiBase()}/geocode`
 /** DRAHT event id → schedule URL, fetched from FLOW. */
 const planLinks = ref(new Map())
 const planLinksDone = ref(false)
@@ -352,6 +355,7 @@ onBeforeUnmount(() => {
             :selected-venue="selectedVenueWithPlan"
             state-key="node.venues.catalog"
             :event-href="venueEventHref"
+            :geocode-url="geocodeUrl"
             @select="openVenueDetail"
             @close="() => closeVenueDetail()"
           >
@@ -399,6 +403,7 @@ onBeforeUnmount(() => {
           v-if="section !== 'regio'"
           :show="!!selectedVenue"
           :venue="selectedVenueWithPlan"
+          :geocode-url="geocodeUrl"
           @close="() => closeVenueDetail()"
         >
           <template #links="{ venue }">

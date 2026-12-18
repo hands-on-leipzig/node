@@ -1,4 +1,5 @@
 import axios from 'axios'
+import { flowApiBase } from '../utils/flowApi.js'
 
 /**
  * Public schedule links ("one-links", e.g. https://handson.tools/aachen), read from FLOW.
@@ -12,16 +13,8 @@ import axios from 'axios'
  * is involved.
  */
 
-const DEFAULT_BASE = 'https://flow.hands-on-technology.org/api'
-
-const env = import.meta.env ?? {}
-
 function linksApiUrl() {
-  const base = String(env.VITE_FLOW_API_URL || DEFAULT_BASE)
-    .trim()
-    .replace(/\/+$/, '')
-
-  return `${base}/public/event-links`
+  return `${flowApiBase()}/public/event-links`
 }
 
 const client = axios.create({
